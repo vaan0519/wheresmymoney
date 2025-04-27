@@ -150,6 +150,7 @@ Future<List<List<dynamic>>?> pickFileAndGetTable() async {
     var bytes = File(filePath).readAsBytesSync();
     SpreadsheetDecoder decoder =
         SpreadsheetDecoder.decodeBytes(bytes, update: false);
+
     String sheetName = decoder.tables.keys.first;
     var sheet = decoder.tables[sheetName];
     if (sheet != null) {
@@ -350,13 +351,13 @@ String? _validateAndModifyCSVWorker(Map<String, dynamic> params) {
   if (table.length < 2) return "CSV must have at least one data row.";
 
   List<List<dynamic>> dataRows = table.sublist(1);
-  int typeIndex =
-      getHeaderIndex(headers, (h) => h.toLowerCase().contains('type'));
-  int amountIndex =
-      getHeaderIndex(headers, (h) => h.toLowerCase().contains('amount'));
-  int datetimeIndex = headers.indexWhere((h) =>
-      h.toLowerCase().contains('date') || h.toLowerCase().contains('time'));
+  int typeIndex = headers.indexOf(params['selectedType'] as String);
+  int amountIndex = headers.indexOf(params['selectedAmount'] as String);
+  int datetimeIndex = headers.indexOf(params['selectedDatetime'] as String);
   if (datetimeIndex < 0) datetimeIndex = 0;
+
+  //print("typeIndex amountIndex datetimeIndex: $typeIndex $amountIndex $datetimeIndex ");
+  //print("params['selectedType'] params['selectedAmount'] params['selectedDatetime']: " + params['selectedType'].toString() + " " +  params['selectedAmount'].toString() + " " + params['selectedDatetime'].toString());
 
   Set<String> uniqueTypes = {};
   for (var row in dataRows) {
@@ -370,6 +371,9 @@ String? _validateAndModifyCSVWorker(Map<String, dynamic> params) {
   for (var row in dataRows) {
     if (row.length <= amountIndex) continue;
     String value = row[amountIndex].toString();
+    //print("row[amountIndex].toString()");
+    //print(row[amountIndex].toString());
+
     if (!isPureAmount(value)) {
       return "Amount column contains a non-numeric or mixed value: '$value'.";
     }
@@ -559,6 +563,9 @@ class _CSVMapperScreenState extends State<CSVMapperScreen> {
       return await compute(_validateAndModifyCSVWorker, {
         'headers': widget.headers,
         'table': widget.csvTable,
+        'selectedAmount': selectedAmount,
+        'selectedDatetime': selectedDatetime,
+        'selectedType': selectedType,
       });
     });
     if (result == null ||
@@ -1198,7 +1205,7 @@ class _HomeScreenState extends State<HomeScreen> {
             csvData = lastCsv;
             importSource = method;
           });
-          _parseCsvDataForChartBuild();
+          _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: true);
         }
       }
     }
@@ -1232,32 +1239,134 @@ class _HomeScreenState extends State<HomeScreen> {
     }).toList();
   }
 
-// TBDO IMP: This is for corner case in import account/card transaction with xlsx, where date is dd/mm but its interpreted as mm/dd. Need to add logic so that this date format detection is more robust ie see all columns and try to find format. In India usually we use dd/mm/yyyy so hardcoding this for now.
-  DateTime _parseCustomDateCornerCase(String dateString) {
-    // Regex to match a date string of the format "YYYY-MM-DDT00:00:00.000"
-    final isoRegex = RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}$');
-
-    if (isoRegex.hasMatch(dateString)) {
-      // For strings matching the pattern, assume the intended order is yyyy-dd-MM.
-      // Example: "2025-12-01T00:00:00.000" is interpreted as:
-      // Year: 2025, Day: 12, Month: 01 (i.e. 12th January 2025)
-      final datePart = dateString.split('T').first; // "2025-12-01"
-      final parts = datePart.split('-');
-      if (parts.length != 3) {
-        throw FormatException("Invalid date format: $dateString");
-      }
-      final year = int.parse(parts[0]);
-      final day = int.parse(parts[1]); // interpreting second part as day
-      final month = int.parse(parts[2]); // interpreting third part as month
-      return DateTime(year, month, day);
-    } else {
-      // Custom logic for other date formats.
-      return DateTime.parse(dateString);
+  // Helper function to parse a date string using multiple formats.
+  DateTime? _parseCustomDate(String dateString) {
+    List<String> formats = [
+      'yyyy-MM-ddTHH:mm:ss.SSS',
+      'yyyy-MM-dd HH:mm:ss.SSS',
+      'yyyy-MM-dd HH:mm:ss',
+      'dd/MM/yy',
+      'MM/dd/yy',
+      'dd/MM/yyyy',
+      'MM/dd/yyyy',
+      'dd-MM-yy',
+      'dd-MM-yyyy',
+      'yyyy-MM-dd',
+      'd-MMM-yy',
+      'd-m-yyyy',
+      'd/m/yyyy',
+    ];
+    for (String fmt in formats) {
+      try {
+        return DateFormat(fmt).parseStrict(dateString);
+      } catch (_) {}
     }
+    try {
+      return DateTime.parse(dateString.replaceAll('-', '/'));
+    } catch (_) {}
+    return null;
+  }
+
+  bool _tryFixDatesIfNotAscending({
+    required List<DateTime> dates,
+    required List<List<dynamic>> rows,
+    required int datetimeIndex,
+    required List<dynamic> headers,
+    required List<double> values,
+    required GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey,
+    required Function clearChartData,
+  }) {
+    bool isAscending(List<DateTime> dates) {
+      for (int i = 0; i < dates.length - 1; i++) {
+        //print("Date: " + dates[i].toString());
+        if (dates[i].isAfter(dates[i + 1])) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (!isAscending(dates)) {
+      //print('Dates not in ascending order. Attempting to fix yyyy-dd-MM formatted dates.');
+
+      dates.clear();
+      List<DateTime> reparsedDates = [];
+
+      for (int r = 1; r < rows.length; r++) {
+        List<dynamic> row = rows[r];
+        if (row.length < headers.length) continue;
+        String dateStr = row[datetimeIndex].toString();
+
+        DateTime? reparsed;
+
+        if (RegExp(r'^\d{4}-\d{2}-\d{2}T').hasMatch(dateStr)) {
+          try {
+            reparsed = DateFormat('yyyy-dd-MMTHH:mm:ss.SSS').parseStrict(dateStr);
+          } catch (_) {}
+
+          //print("reparsed1: " + reparsed.toString());
+
+          if (reparsed == null) {
+            try {
+              String yyyy = dateStr.substring(0, 4);
+              String part1 = dateStr.substring(8, 10); // day
+              String part2 = dateStr.substring(5, 7); // month
+              String rest = dateStr.substring(10);
+
+              String corrected = "$yyyy-$part2-$part1$rest";
+
+              reparsed = DateFormat('yyyy-MM-ddTHH:mm:ss.SSS').parseStrict(corrected);
+
+              row[datetimeIndex] = corrected;
+
+              //print('Corrected date: $dateStr -> $corrected');
+            } catch (e) {
+              //print('Failed to correct date: $dateStr. Error: $e');
+            }
+          }
+
+          //print("reparsed2: " + reparsed.toString());
+        }
+
+        reparsed ??= _parseCustomDate(dateStr);
+
+        //print("reparsed4: " + reparsed.toString());
+
+        if (reparsed != null) {
+          reparsedDates.add(reparsed);
+        } else {
+          //print('Failed to parse date after fix: $dateStr');
+        }
+      }
+
+      //print('Reparsed dates count: ${reparsedDates.length}, Values count: ${values.length}');
+
+      if (reparsedDates.length != values.length) {
+        scaffoldMessengerKey.currentState?.showSnackBar(
+          SnackBar(content: Text("Error while correcting dates (count mismatch).")),
+        );
+        clearChartData();
+        return false;
+      }
+
+      dates.addAll(reparsedDates);
+
+      if (!isAscending(dates)) {
+        scaffoldMessengerKey.currentState?.showSnackBar(
+          SnackBar(content: Text("Invalid date format detected (still not ascending).")),
+        );
+        clearChartData();
+        //print('Dates fixing failed!');
+        return false;
+      } else {
+        //print('Dates fixed successfully and are ascending.');
+      }
+    }
+    return true;
   }
 
   /// IMP: Called whenever chart is updated (import, create or open saved chart), to convert csvData to chartDates/Values/Types which are used in chart UI build (for both list and line chart view).
-  void _parseCsvDataForChartBuild() {
+  void _parseCsvDataForChartBuild({bool performDatetimeAscendingOrderCheck = false}) {
     try {
       List<List<dynamic>> rows = const CsvToListConverter().convert(csvData);
 
@@ -1310,34 +1419,14 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
 
-      // Helper function to parse a date string using multiple formats.
-      DateTime? parseCustomDate(String dateString) {
-        List<String> formats = [
-          'yyyy-MM-dd HH:mm:ss.SSS',
-          'dd/MM/yy',
-          'MM/dd/yy',
-          'dd/MM/yyyy',
-          'MM/dd/yyyy',
-          'dd-MM-yy',
-          'dd-MM-yyyy',
-          'yyyy-MM-dd',
-        ];
-        try {
-          return _parseCustomDateCornerCase(dateString);
-        } catch (_) {}
-        for (String fmt in formats) {
-          try {
-            return DateFormat(fmt).parseStrict(dateString);
-          } catch (_) {}
-        }
-        return null;
-      }
-
       for (int r = 1; r < rows.length; r++) {
         List<dynamic> row = rows[r];
         if (row.length < headers.length) continue;
         String dateStr = row[datetimeIndex].toString();
-        DateTime? date = parseCustomDate(dateStr);
+        DateTime? date = _parseCustomDate(dateStr);
+
+        //print("dateStr date: " + dateStr + " " + date.toString());
+
         if (date == null) continue;
         double? val =
             double.tryParse(row[amountIndex].toString().replaceAll(',', ''));
@@ -1351,6 +1440,29 @@ class _HomeScreenState extends State<HomeScreen> {
           int idx = headers.indexOf(key);
           list.add(row[idx]);
         });
+      }
+
+      //IMP: Post-processing for handling corner case in xlsx import of bank statement where xlsx interprets 12/01/2025 as 1st December instead of 12th January.
+      if (performDatetimeAscendingOrderCheck) {
+        bool datesOk = _tryFixDatesIfNotAscending(
+          dates: dates,
+          rows: rows,
+          datetimeIndex: datetimeIndex,
+          headers: headers,
+          values: values,
+          scaffoldMessengerKey: scaffoldMessengerKey,
+          clearChartData: () {
+            setState(() {
+              chartDates = [];
+              chartValues = [];
+              chartTypes = [];
+              extraData = {};
+            });
+          },
+        );
+        if (!datesOk) {
+          return; // stop further processing
+        }
       }
 
       List<int> sortedIndices = List.generate(dates.length, (i) => i)
@@ -1537,7 +1649,7 @@ class _HomeScreenState extends State<HomeScreen> {
           importSource = "account_card";
           storage.write('last_import_method', 'account_card');
         });
-        _parseCsvDataForChartBuild();
+        _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: true);
         Navigator.pop(context);
       }
     });
@@ -1578,27 +1690,6 @@ class _HomeScreenState extends State<HomeScreen> {
         newHeader.removeAt(sourceIndex);
         newTable.add(newHeader);
         List<Map<String, dynamic>> customTxns = [];
-        DateTime? parseCustomDate(String dateString) {
-          List<String> formats = [
-            'yyyy-MM-dd HH:mm:ss.SSS',
-            'dd/MM/yy',
-            'MM/dd/yy',
-            'dd/MM/yyyy',
-            'MM/dd/yyyy',
-            'dd-MM-yy',
-            'dd-MM-yyyy',
-            'yyyy-MM-dd',
-          ];
-          try {
-            return DateTime.parse(dateString.replaceAll('-', '/'));
-          } catch (_) {}
-          for (String fmt in formats) {
-            try {
-              return DateFormat(fmt).parseStrict(dateString);
-            } catch (_) {}
-          }
-          return null;
-        }
 
         for (int r = 1; r < processedTable.length; r++) {
           List<dynamic> row = List<dynamic>.from(processedTable[r]);
@@ -1610,7 +1701,7 @@ class _HomeScreenState extends State<HomeScreen> {
               String key = newHeader[c].toString();
               var value = row[c];
               if (key.toLowerCase() == "datetime" && value is String) {
-                DateTime? dt = parseCustomDate(value);
+                DateTime? dt = _parseCustomDate(value);
                 txn['rawDate'] = dt ?? value;
                 txn['Timestamp'] =
                     DateFormat('d MMM yyyy, HH:mm').format(txn['rawDate']);
@@ -1649,7 +1740,7 @@ class _HomeScreenState extends State<HomeScreen> {
           importSource = "spreadsheet";
           storage.write('last_import_method', 'spreadsheet');
         });
-        _parseCsvDataForChartBuild();
+        _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: true);
         Navigator.pop(context);
       }
     });
