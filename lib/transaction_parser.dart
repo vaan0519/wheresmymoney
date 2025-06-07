@@ -1,5 +1,12 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_sms_inbox/flutter_sms_inbox.dart'; // For fetching SMS (SmsQuery)
 import 'package:csv/csv.dart'; // For CSV handling (ListToCsvConverter)
+import 'package:get_storage/get_storage.dart'; // For persisting/fetching setCurrency
+import 'currency_helper.dart'; // For allCurrencies list and Currency class
+
+final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey =
+GlobalKey<ScaffoldMessengerState>();
 
 class TransactionParser {
   static final SmsQuery query = SmsQuery();
@@ -8,6 +15,62 @@ class TransactionParser {
   static bool includeAccountTransactions = true;
   static bool includeCardTransactions = true;
   static bool includeWalletTransactions = false;
+
+  // Set amount regex using correct currency symbols based on selectedCurrency
+  static RegExp buildAmountRegex(String selectedCurrencyCode) {
+    Currency? selectedCurrency = allCurrencies.firstWhere(
+          (currency) => currency.code == selectedCurrencyCode,
+      orElse: () => Currency('USD', ['\$']),
+    );
+
+    // Add optional dot for symbols that usually take it (like Rs, US)
+    List<String> symbolPatterns = [
+      RegExp.escape(selectedCurrency.code),
+      ...selectedCurrency.symbols.map((s) {
+        if (s.endsWith('.')) return RegExp.escape(s); // already includes dot
+        if (RegExp(r'^[A-Za-z]{2,}$').hasMatch(s)) {
+          return RegExp.escape(s) + r'\.?'; // Rs → Rs\.?
+        }
+        return RegExp.escape(s); // symbols like ₹ or $
+      }),
+    ];
+
+    String currencyPattern = symbolPatterns.join('|');
+
+    String pattern = r'''(?<=\b(?:(?:for|of|debited|credited|spent)(?::)?\s*(?:with\s+)?\s*)'''
+    r'(?:' + currencyPattern + r')\s*)'
+    r'((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)\b';
+
+    return RegExp(pattern, caseSensitive: false);
+  }
+
+  // Set balance regex using correct currency symbols based on selectedCurrency
+  static RegExp buildBalanceRegex(String selectedCurrencyCode) {
+    Currency selectedCurrency = allCurrencies.firstWhere(
+          (c) => c.code == selectedCurrencyCode,
+      orElse: () => Currency('USD', ['\$']),
+    );
+
+    // Build symbol patterns like Rs → Rs\.? (optional dot)
+    List<String> symbolPatterns = [
+      RegExp.escape(selectedCurrency.code),
+      ...selectedCurrency.symbols.map((s) {
+        if (s.endsWith('.')) return RegExp.escape(s); // already ends with dot
+        if (RegExp(r'^[A-Za-z]{2,}$').hasMatch(s)) {
+          return RegExp.escape(s) + r'\.?'; // make dot optional
+        }
+        return RegExp.escape(s); // for symbols like ₹ or $
+      }),
+    ];
+
+    String currencyPattern = symbolPatterns.join('|');
+
+    String pattern = r'(?:Avl\s*(?:Lmt|Bal(?:ance)?)|Available\s+Bal(?:ance)?)\s*[:\-]?\s*'
+    r'(?:' + currencyPattern + r')?\s*'
+    r'((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)(?=\D|$)';
+
+    return RegExp(pattern, caseSensitive: false);
+  }
 
   /// Parse individual SMS and check if its a transaction. Extract txn info like type (debit/credit), amount, merchant etc.
   static Future<Map<String, String>?> _parseTransaction(
@@ -130,11 +193,15 @@ class TransactionParser {
     }
 
     // 1. Transaction Amount
+    final storage = GetStorage();
+    final selectedCurrencyCode = storage.read('selectedCurrency');
+    final amountRegex = buildAmountRegex(selectedCurrencyCode);
+    /* TBDO: Remove
     RegExp amountRegex = RegExp(
       r'(?<=\b(?:(?:for|of|debited|credited|spent)(?::)?\s*(?:with\s+)?\s*)?(?:INR|Rs\.?)\s*)'
       r'((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)\b',
       caseSensitive: false,
-    );
+    );*/
 
 
     // 2. Transaction Reference Number
@@ -156,12 +223,14 @@ class TransactionParser {
 
 
     // 4. Available Balance
+    final balanceRegex = buildBalanceRegex(selectedCurrencyCode);
+    /* TBDO: Remove
     RegExp balanceRegex = RegExp(
       r'(?:Avl\s*(?:Lmt|Bal(?:ance)?)|Available\s+Bal(?:ance)?)\s*[:\-]?\s*(?:INR|Rs\.?)?\s*'
       r'((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)(?=\D|$)',
       caseSensitive: false,
     );
-
+    */
 
     // 5. Account Number
     RegExp accountRegex = RegExp(
@@ -181,11 +250,15 @@ class TransactionParser {
               .hasMatch(lowerBody) ||
           RegExp(r"\b(paid|charged|booked|purchased|sent|used|debit|deducted)\b",
                   caseSensitive: false)
-              .hasMatch(lowerBody) ||
-          !RegExp(r"(reversed|reversal)", caseSensitive: false)
               .hasMatch(lowerBody)
         ) {
-      transactionType = "Debit";
+
+      if (!RegExp(r"(reversed|reversal)", caseSensitive: false).hasMatch(lowerBody)) {
+        transactionType = "Debit";
+      } else {
+        transactionType = "Credit";
+      }
+
     } else if (
         lowerBody.contains("credited") ||
             RegExp(r"(credited|received|reversal|reversed|payment)",
@@ -221,12 +294,23 @@ class TransactionParser {
     // d. Extract merchant or second party.
     String? merchant =
         merchantRegex.firstMatch(body)?.group(1)!.replaceAll(" credited.", "");
+
     //print("merchant1");
     //print(merchant);
     // If merchant computes to null or empty, and reference exists, use reference.
     if ((merchant == null || merchant.trim().isEmpty) && reference != null) {
       merchant = reference;
     }
+
+    if (merchant != null) {
+      List<String> merchantSplit = merchant!.split(" towards ");
+      merchant = merchantSplit.length > 1 ? merchantSplit[1] : merchantSplit[0];
+
+      List<String> merchantSplit1 = merchant!.split(" from ");
+      merchant = merchantSplit1.length > 1 ? merchantSplit1[1] : merchantSplit1[0];
+    }
+
+
     //print("merchant2");
     //print(merchant);
 
@@ -244,9 +328,10 @@ class TransactionParser {
         !body.toLowerCase().contains("auto debit") &&
         !body.toLowerCase().contains("towards annual maintenance")) {
       accountType = "CARD";
-    } else if (body.toLowerCase().contains("wallet")) {
+    } /*TBDO: Remove. This is causing Amazon pay wallet recharge to not show up.
+    else if (body.toLowerCase().contains("wallet")) {
       accountType = "WALLET";
-    } else {
+    }*/ else {
       accountType = "ACCOUNT";
     }
 
@@ -270,8 +355,8 @@ class TransactionParser {
       "datetime": message.date.toString(),
       "type": transactionType ?? "N/A",
       "amount": amount ?? "N/A",
-      "Ref No": reference ?? "N/A",
       "Merchant": merchant ?? sender,
+      "Ref No": reference ?? "N/A",
       "Acc Type": accountType,
       "Acc No": accountNumber ?? "N/A",
       "Avl Bal": balance ?? "N/A",
@@ -292,12 +377,18 @@ class TransactionParser {
 
     List<Map<String, String>> transactions = [];
 
+    if (messages.isEmpty) {
+      return transactions;
+    }
+
     for (var message in messages) {
       //print("Checking SMS: ${message.body}");
       var transaction = await _parseTransaction(message);
 
       if (transaction != null) {
-        //print("Transaction found: $transaction");
+        print("Transaction found: $transaction");
+        print("Message: " + message.body!);
+
         transactions.add(transaction);
 
         //TBDO PRINT: if (!message.body.toString().toLowerCase().contains("debited for rs")) {
@@ -310,6 +401,20 @@ class TransactionParser {
     if (transactions.isEmpty) {
       //print("No transactions matched the regex patterns.");
     }
+
+
+    //TBDO PRINT:
+    /* print("Printing unique merchants");
+    Set<String> uniqueMerchants = {};
+    for (var tx in transactions) {
+      if (tx.containsKey('Merchant')) {
+        uniqueMerchants.add(tx['Merchant']!);
+      }
+    }
+    List<String> merchantList = uniqueMerchants.toList();
+    for (var v in merchantList) {
+      print(v);
+    }*/
 
     return transactions;
   }
@@ -331,10 +436,10 @@ class TransactionParser {
     // Populate each list from the transaction maps.
     for (var txn in transactions) {
       datetimeList.add(txn["datetime"] ?? "");
+      transactionMerchantList.add(txn["Merchant"] ?? "");
       transactionTypeList.add(txn["Transaction type"] ?? "");
       transactionAmountList.add(txn["Transaction amount"] ?? "");
       transactionRefNoList.add(txn["Ref No"] ?? "");
-      transactionMerchantList.add(txn["Merchant"] ?? "");
       accountTypeList.add(txn["Acc Type"] ?? "");
       accountNumberList.add(txn["Acc No"] ?? "");
       balanceAvailableList.add(txn["Avl Bal"] ?? "");
@@ -342,10 +447,10 @@ class TransactionParser {
 
     return {
       "datetime": datetimeList,
+      "Merchant": transactionMerchantList,
       "Transaction type": transactionTypeList,
       "Transaction amount": transactionAmountList,
       "Ref No": transactionRefNoList,
-      "Merchant": transactionMerchantList,
       "Acc Type": accountTypeList,
       "Acc No": accountNumberList,
       "Avl Bal": balanceAvailableList,
@@ -359,8 +464,8 @@ class TransactionParser {
         "datetime",
         "type",
         "amount",
-        "Ref No",
         "Merchant",
+        "Ref No",
         "Acc Type",
         "Acc No",
         "Avl Bal",
@@ -372,8 +477,8 @@ class TransactionParser {
         txn["datetime"] ?? "",
         txn["type"] ?? "",
         txn["amount"] ?? "",
-        txn["Ref No"] ?? "",
         txn["Merchant"] ?? "",
+        txn["Ref No"] ?? "",
         txn["Acc Type"] ?? "",
         txn["Acc No"] ?? "",
         txn["Avl Bal"] ?? "",

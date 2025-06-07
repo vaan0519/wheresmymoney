@@ -20,14 +20,25 @@ import 'adaptive_banner_ad.dart'; // For ads (AdaptiveBannerAdWidget)
 import 'interstitial_ad_manager.dart'; // For ads (InterstitialAdManager)
 import 'package:google_mobile_ads/google_mobile_ads.dart'; // For ads (MobileAds)
 
+import 'package:flutter/services.dart'; // For disabling auto-rotate
+import 'currency_helper.dart'; // For selectedCurrency
+
+
+import 'package:flutter/gestures.dart'; // For url launcher
+import 'package:url_launcher/url_launcher.dart'; // For url launcher
+
+import 'package:local_auth/local_auth.dart'; // For app lock
+
 final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey =
     GlobalKey<ScaffoldMessengerState>();
 
 late final String drawerImage;
+late final bool isIndia;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await GetStorage.init();
+
 
   //print("Initializing notifications.");
   await initializeNotifications();
@@ -37,24 +48,70 @@ void main() async {
   MobileAds.instance.initialize(); // Initialize adaptive banner ads
   AdManager.loadRewardedInterstitialAd(); // Initialize rewarded interstitial ads
 
-  // Get sms, notification and storage permission.
-  var permission = await Permission.sms.request();
-  if (!permission.isGranted) {
-  //  print("SMS permission denied.");
-  }
-  //print("SMS permission granted.");
 
-  var permission1 = await Permission.notification.request();
-  if (!permission1.isGranted) {
-  //  print("Notification permission denied.");
-  }
-  //print("Notification permission granted.");
+  // Identify locale
+  isIndia = await isUserInIndia();
+  //print("isIndia " + isIndia.toString());
 
-  var permission2 = await Permission.storage.request();
-  if (!permission2.isGranted) {
-  //  print("Storage permission denied.");
+
+  // Get app restart count for asking permissions (upto 3 times)
+  int? restartCount =  GetStorage().read('restartCount');
+  if (restartCount == null) {
+    restartCount = 1;
+    GetStorage().write('restartCount', restartCount);
+  } else {
+    restartCount++;
+    if (restartCount > 2) {
+      restartCount = 0;
+    }
+    GetStorage().write('restartCount', restartCount);
   }
-  //print("Storage permission granted.");
+
+
+  // Get sms, notification and storage permission. Request notification every 3rd time app is restarted.
+
+  // 1. SMS permission (if in India)
+  final smsPermissionStatus =  await Permission.sms.status;
+  //print("smsPermissionStatus " + smsPermissionStatus.toString());
+  if (isIndia && !smsPermissionStatus.isGranted && (!smsPermissionStatus.isDenied || restartCount == 1)) {
+    var smsPermission = await Permission.sms.request();
+    if (!smsPermission.isGranted) {
+      //  print("SMS permission denied.");
+    }
+    //print("SMS permission granted.");
+  }
+
+  // 2. Notification permission
+  final notificationPermissionStatus =  await Permission.notification.status;
+  //print("notificationPermissionStatus " + notificationPermissionStatus.toString());
+  if (!notificationPermissionStatus.isGranted && (!notificationPermissionStatus.isDenied || restartCount == 1)) {
+    var notificationPermission = await Permission.notification.request();
+    if (!notificationPermission.isGranted) {
+      //  print("Notification permission denied.");
+    }
+    //print("Notification permission granted.");
+  }
+
+  //3. Storage permission
+  final storagePermissionStatus =  await Permission.storage.status;
+  //print("storagePermissionStatus " + storagePermissionStatus.toString());
+  if (!storagePermissionStatus.isGranted && !storagePermissionStatus.isDenied) {
+    var storagePermission = await Permission.storage.request();
+    if (!storagePermission.isGranted) {
+      //  print("Storage permission denied.");
+    }
+    //print("Storage permission granted.");
+  }
+
+
+
+
+
+  // Lock orientation to portrait only
+  await SystemChrome.setPreferredOrientations([
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.portraitDown,
+  ]);
 
   runApp(MyApp());
 }
@@ -76,15 +133,24 @@ bool isNumeric(String str) {
 bool isPureDate(String input) {
   String trimmed = input.trim();
   if (trimmed == "-" || trimmed == "–" || isNumeric(input)) return false;
+
   List<RegExp> dateRegexes = [
     RegExp(r'^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$'),
     RegExp(r'^\d{4}-\d{2}-\d{2}$'),
+
+    // BSE India CSV format date
+    RegExp(r'^\d{1,2}-[A-Z][a-z]{2}-\d{2}$'),  // For "3-Jan-25"
+    RegExp(r'^\d{1,2}-[A-Z][a-z]+-\d{4}$'),    // For "30-April-2025"
+
   ];
+
   for (var regex in dateRegexes) {
     if (regex.hasMatch(trimmed)) return true;
   }
+
   return DateTime.tryParse(trimmed) != null;
 }
+
 
 /// Wraps an async task with a modal loading indicator.
 Future<T> runWithLoading<T>(
@@ -111,6 +177,7 @@ Future<T> runWithLoading<T>(
 /// Try parsing a date using several common formats.
 bool tryParseCustomDate(String input) {
   List<String> dateFormats = [
+
     'yyyy-MM-dd HH:mm:ss.SSS',
     'yyyy-MM-dd, HH:mm',
     'dd/MM/yy',
@@ -120,6 +187,10 @@ bool tryParseCustomDate(String input) {
     'dd-MM-yy',
     'dd-MM-yyyy',
     'yyyy-MM-dd',
+
+    // BSE India CSV format
+    'd-MMM-yy',
+    'd-MMMM-yyyy',
   ];
   for (String format in dateFormats) {
     try {
@@ -247,6 +318,9 @@ Future<List<List<dynamic>>?> processImportedTable(
   }
   List<List<dynamic>> processedTable =
       await compute(preprocessTableIsolate, candidateTable);
+
+  //print("processedTable length: " + processedTable!.length.toString());
+
   int dateColIndex = -1;
   Map<int, int> dateCount = {};
   for (int i = 0; i < processedTable.first.length; i++) {
@@ -281,10 +355,14 @@ Future<List<List<dynamic>>?> processImportedTable(
 
 /// Top-level function to offload heavy CSV preprocessing work.
 List<List<dynamic>> preprocessTableIsolate(List<List<dynamic>> originalTable) {
+  //print("originalTable length: " + originalTable!.length.toString());
+  //print("originalTable[1]: " + originalTable[1].toString());
+
   List<List<dynamic>> filteredRows = [];
   filteredRows.add(originalTable.first);
   for (var row in originalTable.skip(1)) {
     if (row.every((cell) => cell.toString().trim().isEmpty)) continue;
+
     bool hasNumeric = false;
     bool hasDate = false;
     for (var cell in row) {
@@ -303,6 +381,9 @@ List<List<dynamic>> preprocessTableIsolate(List<List<dynamic>> originalTable) {
       filteredRows.add(row);
     }
   }
+
+  //print("filteredRows: " + filteredRows!.length.toString());
+
   int colCount = filteredRows
       .map((row) => row.length)
       .fold(0, (prev, len) => len > prev ? len : prev);
@@ -343,8 +424,8 @@ int getHeaderIndex(List<String> headers, bool Function(String) predicate,
   return index < 0 ? defaultIndex : index;
 }
 
-/// Worker for CSVMapperScreen.
-String? _validateAndModifyCSVWorker(Map<String, dynamic> params) {
+/// Worker for CSVStockPriceFileMapperScreen.
+String? _validateAndModifyStockPriceCSVWorker(Map<String, dynamic> params) {
   List<String> headers = List<String>.from(params['headers'] as List<dynamic>);
   List<List<dynamic>> table = params['table'] as List<List<dynamic>>;
 
@@ -394,8 +475,61 @@ String? _validateAndModifyCSVWorker(Map<String, dynamic> params) {
   return const ListToCsvConverter().convert(table);
 }
 
-/// Worker for CSVAccountCardMapperScreen.
-String? _validateAndModifyCSVWorkerAccountCard(Map<String, dynamic> params) {
+/// Worker for CSVTransactionFileMapperScreen.
+String? _validateAndModifyTransactionCSVWorker(Map<String, dynamic> params) {
+  List<String> headers = List<String>.from(params['headers'] as List<dynamic>);
+  List<List<dynamic>> table = params['table'] as List<List<dynamic>>;
+
+  if (table.length < 2) return "CSV must have at least one data row.";
+
+  List<List<dynamic>> dataRows = table.sublist(1);
+  int typeIndex = headers.indexOf(params['selectedType'] as String);
+  int amountIndex = headers.indexOf(params['selectedAmount'] as String);
+  int datetimeIndex = headers.indexOf(params['selectedDatetime'] as String);
+  int merchantIndex = headers.indexOf(params['selectedMerchant'] as String);
+  if (datetimeIndex < 0) datetimeIndex = 0;
+
+  //print("typeIndex amountIndex datetimeIndex: $typeIndex $amountIndex $datetimeIndex ");
+  //print("params['selectedType'] params['selectedAmount'] params['selectedDatetime']: " + params['selectedType'].toString() + " " +  params['selectedAmount'].toString() + " " + params['selectedDatetime'].toString());
+
+  Set<String> uniqueTypes = {};
+  for (var row in dataRows) {
+    if (row.length <= typeIndex) continue;
+    uniqueTypes.add(row[typeIndex].toString());
+  }
+  if (uniqueTypes.length >= 5) {
+    return "The number of unique types (${uniqueTypes.length}) is 5 or more.";
+  }
+
+  for (var row in dataRows) {
+    if (row.length <= amountIndex) continue;
+    String value = row[amountIndex].toString();
+    //print("row[amountIndex].toString()");
+    //print(row[amountIndex].toString());
+
+    if (!isPureAmount(value)) {
+      return "Amount column contains a non-numeric or mixed value: '$value'.";
+    }
+  }
+  for (var row in dataRows) {
+    if (row.length <= datetimeIndex) continue;
+    String value = row[datetimeIndex].toString();
+    if (!isPureDate(value)) {
+      return "Datetime column contains an invalid or mixed date: '$value'.";
+    }
+  }
+  // Modify header row.
+  List<dynamic> newHeaders = List<dynamic>.from(table[0]);
+  newHeaders[typeIndex] = "type";
+  newHeaders[amountIndex] = "amount";
+  newHeaders[datetimeIndex] = "datetime";
+  newHeaders[merchantIndex] = "Merchant";
+  table[0] = newHeaders;
+  return const ListToCsvConverter().convert(table);
+}
+
+/// Worker for CSVStatementFileMapperScreen.
+String? _validateAndModifyStatementCSVWorker(Map<String, dynamic> params) {
   List<String> headers = List<String>.from(params['headers'] as List<dynamic>);
   List<List<dynamic>> table = params['table'] as List<List<dynamic>>;
 
@@ -405,6 +539,7 @@ String? _validateAndModifyCSVWorkerAccountCard(Map<String, dynamic> params) {
   int creditIndex = headers.indexOf(params['selectedCredit'] as String);
   int debitIndex = headers.indexOf(params['selectedDebit'] as String);
   int datetimeIndex = headers.indexOf(params['selectedDatetime'] as String);
+  int merchantIndex = headers.indexOf(params['selectedMerchant'] as String);
 
   // Validate numeric columns.
   for (var row in dataRows) {
@@ -483,6 +618,10 @@ String? _validateAndModifyCSVWorkerAccountCard(Map<String, dynamic> params) {
     newTable.add(newRow);
   }
 
+  // Modify header row.
+  List<dynamic> newHeaders = List<dynamic>.from(newTable[0]);
+  newHeaders[merchantIndex] = "Merchant";
+  newTable[0] = newHeaders;
   return const ListToCsvConverter().convert(newTable);
 }
 
@@ -525,20 +664,227 @@ class MappingRow extends StatelessWidget {
   }
 }
 
-/// CSVMapperScreen: Maps CSV columns.
-class CSVMapperScreen extends StatefulWidget {
-  final List<String> headers;
-  final List<List<dynamic>> csvTable;
-  const CSVMapperScreen({super.key, required this.headers, required this.csvTable});
+class TextFieldRow extends StatelessWidget {
+  final String label;
+  final String value;
+  final ValueChanged<String> onChanged;
+
+  const TextFieldRow({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+  });
 
   @override
-  _CSVMapperScreenState createState() => _CSVMapperScreenState();
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(child: Center(child: Text("$label:"))),
+        SizedBox(
+          width: 220, // Set your desired width
+          child: TextFormField(
+            textAlign: TextAlign.center,
+            initialValue: value,
+            onChanged: onChanged,
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-class _CSVMapperScreenState extends State<CSVMapperScreen> {
+
+
+/// CSVStockPriceFileMapperScreen: Maps CSV columns.
+class CSVStockPriceFileMapperScreen extends StatefulWidget {
+  final List<String> headers;
+  final List<List<dynamic>> csvTable;
+  const CSVStockPriceFileMapperScreen({super.key, required this.headers, required this.csvTable});
+
+  @override
+  _CSVStockPriceFileMapperScreenState createState() => _CSVStockPriceFileMapperScreenState();
+}
+
+class _CSVStockPriceFileMapperScreenState extends State<CSVStockPriceFileMapperScreen> {
   String? selectedType;
   String? selectedAmount;
   String? selectedDatetime;
+
+  @override
+  void initState() {
+    super.initState();
+    selectedType = widget.headers.firstWhere(
+          (h) => h.toLowerCase().contains('type'),
+      orElse: () => widget.headers[0],
+    );
+    selectedAmount = widget.headers.firstWhere(
+          (h) => h.toLowerCase().contains('amount'),
+      orElse: () => widget.headers[0],
+    );
+    selectedDatetime = widget.headers.firstWhere(
+          (h) =>
+      h.toLowerCase().contains('date') || h.toLowerCase().contains('time'),
+      orElse: () => widget.headers[0],
+    );
+  }
+
+  Future<void> _importCSV() async {
+
+    // Add "Type" column (ie stock name) with selectedType value entered by user
+    List<List<dynamic>> newTable = widget.csvTable;
+    for (int i = 0; i < widget.csvTable.length; i++) {
+      if (i == 0) {
+        newTable[i].add("type"); // Header
+      } else {
+        newTable[i].add(selectedType); // Row values
+      }
+    }
+    List<String> newHeaders = widget.headers;
+    newHeaders.add("type");
+
+    String? result = await runWithLoading(context, () async {
+      return await compute(_validateAndModifyStockPriceCSVWorker, {
+        'headers': newHeaders,
+        'table': newTable,
+        'selectedAmount': selectedAmount,
+        'selectedDatetime': selectedDatetime,
+        'selectedType': "type",
+      });
+    });
+    if (result == null ||
+        result.startsWith("The number") ||
+        result.startsWith("Amount") ||
+        result.startsWith("Datetime") ||
+        result.contains("invalid")) {
+      _showErrorDialog(result ?? "Unknown error.");
+    } else {
+      Navigator.pop(context, result);
+    }
+  }
+
+  void _showErrorDialog(String message) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text("Import Error"),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text("OK"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _onDatetimeChanged(String? value) {
+    setState(() {
+      selectedDatetime = value;
+    });
+  }
+
+  void _onTypeChanged(String? value) {
+    setState(() {
+      selectedType = value;
+    });
+
+  }
+
+  void _onAmountChanged(String? value) {
+    setState(() {
+      selectedAmount = value;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return WillPopScope(
+      onWillPop: () async {
+        // Show the ad before exiting
+        await AdManager.showExitAdIfNeeded(context);
+        return true;
+      },
+      child:
+
+
+
+
+      Scaffold(
+        appBar: AppBar(
+          title: Text(
+            "Map Spreadsheet Columns",
+            style: TextStyle(fontWeight: FontWeight.w200, fontSize: 22),
+          ),
+        ),
+        body: Padding(
+          padding: EdgeInsets.all(16),
+          child: Column(
+            children: [
+              SizedBox(height: 20),
+              Center(
+                child: Text(
+                  "Required Columns",
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+              ),
+              SizedBox(height: 40),
+              TextFieldRow(
+                label: "Stock Code",
+                value: "",
+                onChanged: _onTypeChanged,
+              ),
+              SizedBox(height: 16),
+              MappingRow(
+                label: "Datetime",
+                selectedValue: selectedDatetime,
+                headers: widget.headers,
+                onChanged: _onDatetimeChanged,
+              ),
+              SizedBox(height: 16),
+              MappingRow(
+                label: "Amount",
+                selectedValue: selectedAmount,
+                headers: widget.headers,
+                onChanged: _onAmountChanged,
+              ),
+              Spacer(),
+              ElevatedButton(
+                onPressed: _importCSV,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.grey[400],
+                  foregroundColor: Colors.grey[800],
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  textStyle: TextStyle(fontSize: 20),
+                  minimumSize: Size(double.infinity, 50),
+                ),
+                child: Text("Import"),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// CSVTransactionFileMapperScreen: Maps CSV columns.
+class CSVTransactionFileMapperScreen extends StatefulWidget {
+  final List<String> headers;
+  final List<List<dynamic>> csvTable;
+  const CSVTransactionFileMapperScreen({super.key, required this.headers, required this.csvTable});
+
+  @override
+  _CSVTransactionFileMapperScreenState createState() => _CSVTransactionFileMapperScreenState();
+}
+
+class _CSVTransactionFileMapperScreenState extends State<CSVTransactionFileMapperScreen> {
+  String? selectedType;
+  String? selectedAmount;
+  String? selectedDatetime;
+  String? selectedMerchant;
+
 
   @override
   void initState() {
@@ -556,16 +902,22 @@ class _CSVMapperScreenState extends State<CSVMapperScreen> {
           h.toLowerCase().contains('date') || h.toLowerCase().contains('time'),
       orElse: () => widget.headers[0],
     );
+    selectedMerchant = widget.headers.firstWhere(
+          (h) =>
+          h.toLowerCase().contains('Merchant'),
+      orElse: () => widget.headers[0],
+    );
   }
 
   Future<void> _importCSV() async {
     String? result = await runWithLoading(context, () async {
-      return await compute(_validateAndModifyCSVWorker, {
+      return await compute(_validateAndModifyTransactionCSVWorker, {
         'headers': widget.headers,
         'table': widget.csvTable,
         'selectedAmount': selectedAmount,
         'selectedDatetime': selectedDatetime,
         'selectedType': selectedType,
+        'selectedMerchant': selectedMerchant,
       });
     });
     if (result == null ||
@@ -613,6 +965,12 @@ class _CSVMapperScreenState extends State<CSVMapperScreen> {
     });
   }
 
+  void _onMerchantChanged(String? value) {
+    setState(() {
+      selectedMerchant = value;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return WillPopScope(
@@ -646,24 +1004,31 @@ class _CSVMapperScreenState extends State<CSVMapperScreen> {
             ),
             SizedBox(height: 40),
             MappingRow(
-              label: "Datetime",
+              label: "Datetime*",
               selectedValue: selectedDatetime,
               headers: widget.headers,
               onChanged: _onDatetimeChanged,
             ),
             SizedBox(height: 16),
             MappingRow(
-              label: "Type",
+              label: "Type*",
               selectedValue: selectedType,
               headers: widget.headers,
               onChanged: _onTypeChanged,
             ),
             SizedBox(height: 16),
             MappingRow(
-              label: "Amount",
+              label: "Amount*",
               selectedValue: selectedAmount,
               headers: widget.headers,
               onChanged: _onAmountChanged,
+            ),
+            SizedBox(height: 16),
+            MappingRow(
+              label: "Merchant / 2nd Party\n(reqd for Categories)",
+              selectedValue: selectedMerchant,
+              headers: widget.headers,
+              onChanged: _onMerchantChanged,
             ),
             Spacer(),
             ElevatedButton(
@@ -685,22 +1050,23 @@ class _CSVMapperScreenState extends State<CSVMapperScreen> {
   }
 }
 
-/// CSVAccountCardMapperScreen: Maps columns for Account/Card Transactions.
-class CSVAccountCardMapperScreen extends StatefulWidget {
+/// CSVStatementFileMapperScreen: Maps columns for Account/Card Transactions.
+class CSVStatementFileMapperScreen extends StatefulWidget {
   final List<String> headers;
   final List<List<dynamic>> csvTable;
-  const CSVAccountCardMapperScreen({super.key, required this.headers, required this.csvTable});
+  const CSVStatementFileMapperScreen({super.key, required this.headers, required this.csvTable});
 
   @override
-  _CSVAccountCardMapperScreenState createState() =>
-      _CSVAccountCardMapperScreenState();
+  _CSVStatementFileMapperScreenState createState() =>
+      _CSVStatementFileMapperScreenState();
 }
 
-class _CSVAccountCardMapperScreenState
-    extends State<CSVAccountCardMapperScreen> {
+class _CSVStatementFileMapperScreenState
+    extends State<CSVStatementFileMapperScreen> {
   String? selectedCredit;
   String? selectedDebit;
   String? selectedDatetime;
+  String? selectedMerchant;
 
   @override
   void initState() {
@@ -708,16 +1074,18 @@ class _CSVAccountCardMapperScreenState
     selectedCredit = widget.headers.first;
     selectedDebit = widget.headers.first;
     selectedDatetime = widget.headers.first;
+    selectedMerchant = widget.headers.first;
   }
 
   Future<void> _importCSV() async {
     String? result = await runWithLoading(context, () async {
-      return await compute(_validateAndModifyCSVWorkerAccountCard, {
+      return await compute(_validateAndModifyStatementCSVWorker, {
         'headers': widget.headers,
         'table': widget.csvTable,
         'selectedCredit': selectedCredit,
         'selectedDebit': selectedDebit,
         'selectedDatetime': selectedDatetime,
+        'selectedMerchant': selectedMerchant,
       });
     });
     if (result == null ||
@@ -765,6 +1133,12 @@ class _CSVAccountCardMapperScreenState
     });
   }
 
+  void _onMerchantChanged(String? value) {
+    setState(() {
+      selectedMerchant = value;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return WillPopScope(
@@ -797,24 +1171,31 @@ class _CSVAccountCardMapperScreenState
             ),
             SizedBox(height: 40),
             MappingRow(
-              label: "Datetime",
+              label: "Datetime*",
               selectedValue: selectedDatetime,
               headers: widget.headers,
               onChanged: _onDatetimeChanged,
             ),
             SizedBox(height: 16),
             MappingRow(
-              label: "Credit Amount",
+              label: "Credit Amount*",
               selectedValue: selectedCredit,
               headers: widget.headers,
               onChanged: _onCreditChanged,
             ),
             SizedBox(height: 16),
             MappingRow(
-              label: "Debit Amount",
+              label: "Debit Amount*",
               selectedValue: selectedDebit,
               headers: widget.headers,
               onChanged: _onDebitChanged,
+            ),
+            SizedBox(height: 16),
+            MappingRow(
+              label: "Merchant / 2nd Party\n(reqd for Categories)",
+              selectedValue: selectedMerchant,
+              headers: widget.headers,
+              onChanged: _onMerchantChanged,
             ),
             Spacer(),
             ElevatedButton(
@@ -1113,17 +1494,20 @@ class _HomeScreenState extends State<HomeScreen> {
   List<double> chartValues = [];
   List<String> chartTypes = [];
   Map<String, List<dynamic>> extraData = {};
+  String selectedSummaryMode = "Transaction";
 
-  // Used to track latest importSource ie sms/account_card/spreadsheet/saved/custom.
+  // Used to track latest importSource ie sms/statement/spreadsheet/saved/custom.
   String importSource = "";
 
   String get appBarTitle {
     if (importSource == "sms") {
       return "Your SMS Transactions";
-    } else if (importSource == "account_card") {
-      return "Your Account/Card Transactions";
-    } else if (importSource == "spreadsheet") {
+    } else if (importSource == "statement") {
+      return "Your Statement Transactions";
+    } else if (importSource == "transaction") {
       return "Your Spreadsheet Data";
+    } else if (importSource == "stockprice") {
+      return "Your Stock Price Data";
     } else if (importSource == "saved" && selectedSavedCsv != null) {
       return selectedSavedCsv!;
     } else if (importSource == "custom") {
@@ -1132,21 +1516,51 @@ class _HomeScreenState extends State<HomeScreen> {
     return "Where's My Money?";
   }
 
+  void checkAndRequireUnlock(BuildContext context) async {
+    final box = GetStorage();
+    bool appLockEnabled = box.read('enableAppLock') ?? false;
+    if (appLockEnabled) {
+      bool unlocked = await LocalAuthentication().authenticate(
+        localizedReason: 'Unlock to access the app',
+        options: AuthenticationOptions(biometricOnly: false),
+      );
+      if (!unlocked) {
+        // Exit app or stay on locked screen
+      }
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+
+    // Check for app lock
+    checkAndRequireUnlock(context);
 
     // Schedule _loadLastState to be called after the first frame so that context is valid.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       runWithLoading(context, _loadLastState);
     });
+
+
+
+
+    // Select a currency based on user locale if not selected already by user.
+    String localeCurrencyCode;
+      localeCurrencyCode = isIndia ? 'INR': 'USD';
+    //print("localeCurrencyCode " + localeCurrencyCode);
+
+    String? savedCurrency = storage.read('selectedCurrency');
+    String selectedCurrencyCode = savedCurrency == null ? localeCurrencyCode : savedCurrency;
+    storage.write('selectedCurrency', selectedCurrencyCode);
+
   }
 
   Future<void> _loadLastState() async {
     String? method = storage.read('last_import_method');
     if (method != null) {
       if (method == "sms") {
-        // SMS: re-fetch SMS transactions using stored account/card selections. //TBD Not working?
+        // SMS: re-fetch SMS transactions using stored account/card selections. //TBDO Not working?
         List<dynamic>? savedAccounts = storage.read('selected_accounts');
         List<dynamic>? savedCards = storage.read('selected_cards');
         List<Map<String, String>> transactions =
@@ -1197,7 +1611,14 @@ class _HomeScreenState extends State<HomeScreen> {
           });
           _parseCsvDataForChartBuild();
         }
-      } else if (method == "account_card" || method == "spreadsheet") {
+      } else if (method == "statement" || method == "transaction" || method == "stockprice") {
+
+        if (method == "stockprice") {
+          setState(() {
+            selectedSummaryMode = "Stock";
+          });
+        }
+
         // For these imports, also load the last CSV data from storage.
         String? lastCsv = storage.read('last_csv_data');
         if (lastCsv != null && lastCsv.isNotEmpty) {
@@ -1255,6 +1676,10 @@ class _HomeScreenState extends State<HomeScreen> {
       'd-MMM-yy',
       'd-m-yyyy',
       'd/m/yyyy',
+
+      // BSE India CSV format
+      'd-MMM-yy',
+      'd-MMMM-yyyy',
     ];
     for (String fmt in formats) {
       try {
@@ -1393,7 +1818,14 @@ class _HomeScreenState extends State<HomeScreen> {
       int typeIndex = headers.indexWhere((h) => h.toLowerCase() == 'type');
       int amountIndex = headers.indexWhere((h) => h.toLowerCase() == 'amount');
 
-      if (datetimeIndex == -1 || typeIndex == -1 || amountIndex == -1) {
+      //TBDO PRINT
+      /* print("datetimeIndex " + datetimeIndex.toString());
+      print("amountIndex " + amountIndex.toString());
+      print("typeIndex " + typeIndex.toString());
+      */
+
+
+      if (datetimeIndex == -1 || amountIndex == -1 || typeIndex == -1) {
         //print("Missing required headers.");
         scaffoldMessengerKey.currentState?.showSnackBar(
             SnackBar(content: Text("Missing required headers.")));
@@ -1571,7 +2003,27 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _handleImportFromSMS() async {
+
+    setState(() {
+      selectedSummaryMode = "Transaction";
+    });
+
     await runWithLoading(context, () async {
+
+      if (!isIndia) {
+        scaffoldMessengerKey.currentState?.showSnackBar(
+            SnackBar(content: Text("Note: This feature is designed for Asian users and doesn't work well in your region.")));
+      }
+
+      var smsPermissionGranted = await Permission.sms.isGranted;
+      if (!smsPermissionGranted) {
+        Navigator.pop(context);
+        scaffoldMessengerKey.currentState?.showSnackBar(
+            SnackBar(content: Text("Please provide SMS permission for this feature to work.")));
+        await Permission.sms.request();
+      }
+
+
       List<Map<String, String>> transactions =
           await TransactionParser.fetchTransactions();
       final result = await Navigator.push(
@@ -1610,7 +2062,12 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  Future<void> _handleImportAccountCardTransactions() async {
+  Future<void> _handleImportStatementCsvFile() async {
+
+    setState(() {
+      selectedSummaryMode = "Transaction";
+    });
+
     await runWithLoading(context, () async {
       List<List<dynamic>>? table = await pickFileAndGetTable();
       if (table == null || table.isEmpty || table.first.isEmpty) {
@@ -1639,15 +2096,15 @@ class _HomeScreenState extends State<HomeScreen> {
       final importedCSV = await Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (context) => CSVAccountCardMapperScreen(
+          builder: (context) => CSVStatementFileMapperScreen(
               headers: headers, csvTable: processedTable),
         ),
       );
       if (importedCSV != null && importedCSV is String) {
         setState(() {
           csvData = importedCSV;
-          importSource = "account_card";
-          storage.write('last_import_method', 'account_card');
+          importSource = "statement";
+          storage.write('last_import_method', 'statement');
         });
         _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: true);
         Navigator.pop(context);
@@ -1655,7 +2112,11 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  Future<void> _handleImportAnyFile() async {
+  Future<void> _handleImportStockPriceCsvFile() async {
+    setState(() {
+      selectedSummaryMode = "Stock";
+    });
+
     await runWithLoading(context, () async {
       List<List<dynamic>>? table = await pickFileAndGetTable();
       if (table == null || table.isEmpty || table.first.isEmpty) {
@@ -1666,17 +2127,21 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       List<List<dynamic>>? processedTable =
           await processImportedTable(context, table);
+
+      //print("processedTable length: " + processedTable!.length.toString());
+
       if (processedTable == null) {
         Navigator.pop(context);
         scaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
             content: Text("No valid header row found. Import cancelled.")));
         return;
       }
-      if (processedTable.first.length < 3) {
+
+      if (processedTable.first.length < 2) {
         Navigator.pop(context);
         scaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
             content: Text(
-                "File must have at least 3 columns after preprocessing.")));
+                "File must have at least 2 columns after preprocessing.")));
         return;
       }
       // Process "source" column if it exists.
@@ -1721,13 +2186,18 @@ class _HomeScreenState extends State<HomeScreen> {
         processedTable = newTable;
         await CustomTransactionStorage.save("Spreadsheet data", customTxns);
       }
+
       List<String> headers =
           processedTable.first.map((e) => e.toString()).toList();
+
+      //print("headers: " + headers.toString());
+      //print("processedTable: " + processedTable[1].toString());
+
       final importedCSV = await Navigator.push(
         context,
         MaterialPageRoute(
           builder: (context) =>
-              CSVMapperScreen(headers: headers, csvTable: processedTable!),
+              CSVStockPriceFileMapperScreen(headers: headers, csvTable: processedTable!),
         ),
       );
 
@@ -1737,7 +2207,104 @@ class _HomeScreenState extends State<HomeScreen> {
 
         setState(() {
           csvData = importedCSV;
-          importSource = "spreadsheet";
+          importSource = "stockprice";
+          storage.write('last_import_method', 'spreadsheet');
+        });
+        _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: false);
+        Navigator.pop(context);
+      }
+    });
+  }
+
+  Future<void> _handleImportTransactionCsvFile() async {
+
+    setState(() {
+      selectedSummaryMode = "Transaction";
+    });
+
+
+    await runWithLoading(context, () async {
+      List<List<dynamic>>? table = await pickFileAndGetTable();
+      if (table == null || table.isEmpty || table.first.isEmpty) {
+        Navigator.pop(context);
+        scaffoldMessengerKey.currentState
+            ?.showSnackBar(SnackBar(content: Text("File is empty.")));
+        return;
+      }
+      List<List<dynamic>>? processedTable =
+      await processImportedTable(context, table);
+      if (processedTable == null) {
+        Navigator.pop(context);
+        scaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
+            content: Text("No valid header row found. Import cancelled.")));
+        return;
+      }
+      if (processedTable.first.length < 3) {
+        Navigator.pop(context);
+        scaffoldMessengerKey.currentState?.showSnackBar(SnackBar(
+            content: Text(
+                "File must have at least 3 columns after preprocessing.")));
+        return;
+      }
+      // Process "source" column if it exists.
+      List<String> headerRow =
+      processedTable.first.map((e) => e.toString()).toList();
+      int sourceIndex =
+      headerRow.indexWhere((h) => h.toLowerCase() == "source");
+      if (sourceIndex != -1) {
+        List<List<dynamic>> newTable = [];
+        List<dynamic> newHeader = List<dynamic>.from(processedTable.first);
+        newHeader.removeAt(sourceIndex);
+        newTable.add(newHeader);
+        List<Map<String, dynamic>> customTxns = [];
+
+        for (int r = 1; r < processedTable.length; r++) {
+          List<dynamic> row = List<dynamic>.from(processedTable[r]);
+          String sourceVal = row[sourceIndex].toString().toLowerCase();
+          row.removeAt(sourceIndex);
+          if (sourceVal == "custom") {
+            Map<String, dynamic> txn = {};
+            for (int c = 0; c < newHeader.length; c++) {
+              String key = newHeader[c].toString();
+              var value = row[c];
+              if (key.toLowerCase() == "datetime" && value is String) {
+                DateTime? dt = _parseCustomDate(value);
+                txn['rawDate'] = dt ?? value;
+                txn['Timestamp'] =
+                    DateFormat('d MMM yyyy, HH:mm').format(txn['rawDate']);
+              } else if (key.toLowerCase() == "amount") {
+                txn['Value'] = value;
+              } else if (key.toLowerCase() == "type") {
+                txn['Type'] = value;
+              } else {
+                txn[key] = value;
+              }
+            }
+            customTxns.add(txn);
+          } else {
+            newTable.add(row);
+          }
+        }
+        processedTable = newTable;
+        await CustomTransactionStorage.save("Spreadsheet data", customTxns);
+      }
+      List<String> headers =
+      processedTable.first.map((e) => e.toString()).toList();
+      final importedCSV = await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) =>
+              CSVTransactionFileMapperScreen(headers: headers, csvTable: processedTable!),
+        ),
+      );
+
+      if (importedCSV != null && importedCSV is String) {
+        //print("importedCSV");
+        //print(importedCSV);
+
+        setState(() {
+          csvData = importedCSV;
+          importSource = "transaction";
           storage.write('last_import_method', 'spreadsheet');
         });
         _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: true);
@@ -1976,6 +2543,55 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+
+    // Set tile order based on locale, as SMS functionality works in India only. So keeping it last for other regions.
+    final importSmsTile = ListTile(
+      leading: Icon(Icons.sms_sharp),
+      title: Text(
+        "Import Bank Data From SMS",
+        style: TextStyle(fontSize: 16),
+        textAlign: TextAlign.start,
+      ),
+      onTap: _handleImportFromSMS,
+    );
+
+    final importStatementFileTile = ListTile(
+      leading: Icon(Icons.account_balance_sharp),
+      title: Text("Import Bank Statement File", style: TextStyle(fontSize: 16)),
+      onTap: _handleImportStatementCsvFile,
+    );
+
+    final importTransactionCsvFileTile = ListTile(
+      leading: Icon(Icons.list_alt_sharp),
+      title:
+      Text("Import Any CSV File", style: TextStyle(fontSize: 16)),
+      onTap: _handleImportTransactionCsvFile,
+    );
+
+    final importStockPriceCsvFileTile = ListTile(
+      leading: Icon(Icons.list_alt_sharp),
+      title:
+      Text("Import Stock Price CSV File", style: TextStyle(fontSize: 16)),
+      onTap: _handleImportStockPriceCsvFile,
+    );
+
+    final tileDivider = Divider(
+      color: Colors.grey[800],
+      thickness: 1.0,
+      height: 0.0,
+    );
+
+    final tileSizedBox = SizedBox(height: 15);
+
+
+    // Arrange based on locale
+    final importTiles = isIndia
+        ? [importSmsTile, importStatementFileTile, tileSizedBox, tileDivider, tileSizedBox, importTransactionCsvFileTile, importStockPriceCsvFileTile]             // India: SMS first
+        : [importStatementFileTile, importTransactionCsvFileTile, importStockPriceCsvFileTile, tileSizedBox, tileDivider, tileSizedBox, importSmsTile];            // Others: SMS last
+
+
+
+
     Map<String, dynamic> chartData = {
       'dates': chartDates,
       'values': chartValues,
@@ -2024,31 +2640,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
             SizedBox(height: 15),
-            // Option 1: Import from SMS
-            ListTile(
-              leading: Icon(Icons.sms_sharp),
-              title: Text(
-                "Import Bank Transactions from SMS",
-                style: TextStyle(fontSize: 16),
-                textAlign: TextAlign.start,
-              ),
-              onTap: _handleImportFromSMS,
-            ),
-            // Option 2: Import Bank Statement file
-            ListTile(
-              leading: Icon(Icons.account_balance_sharp),
-              title: Text("Import Bank Statement File",
-                  style: TextStyle(fontSize: 16)),
-              onTap: _handleImportAccountCardTransactions,
-            ),
 
-            // Option 3: Import from SMS
-            ListTile(
-              leading: Icon(Icons.list_alt_sharp),
-              title:
-                  Text("Import Any CSV File", style: TextStyle(fontSize: 16)),
-              onTap: _handleImportAnyFile,
-            ),
+            ...importTiles,
 
             SizedBox(height: 15),
             Divider(
@@ -2067,7 +2660,7 @@ class _HomeScreenState extends State<HomeScreen> {
             // Option 5: Saved Charts
             ExpansionTile(
               leading: Icon(Icons.star_sharp),
-              title: Text("Saved Charts", style: TextStyle(fontSize: 16)),
+              title: Text("View Saved Charts", style: TextStyle(fontSize: 16)),
               children: savedCsvs.keys.map((name) {
                 return GestureDetector(
                   onLongPressStart: (details) =>
@@ -2092,6 +2685,17 @@ class _HomeScreenState extends State<HomeScreen> {
             SizedBox(height: 15),
 
             ListTile(
+              leading: Icon(Icons.settings_sharp),
+              title: Text("Settings", style: TextStyle(fontSize: 16)),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (context) => SettingsScreen()),
+                );
+              },
+            ),
+
+            ListTile(
               leading: Icon(Icons.question_mark_sharp),
               title: Text("How To", style: TextStyle(fontSize: 16)),
               onTap: () {
@@ -2101,6 +2705,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 );
               },
             ),
+
           ],
         ),
       ),
@@ -2133,7 +2738,7 @@ class _HomeScreenState extends State<HomeScreen> {
           //print(sortedDates);
 
           return TimeSeriesChart(
-              chartName: appBarTitle, data: {...sortedChartData});
+              chartName: appBarTitle, data: {...sortedChartData}, summaryMode: selectedSummaryMode);
         }(),
       ),
     ),
@@ -2159,12 +2764,18 @@ class _MyAppState extends State<MyApp> {
     final random = Random();
     int index = random.nextInt(3) + 1;
     drawerImage = "assets/wheres_my_money_image$index.png";
+
   }
 
   @override
   Widget build(BuildContext context) {
 
     return MaterialApp(
+      supportedLocales: [
+        Locale('en', 'US'),
+        Locale('en', 'IN'),
+        Locale('hi', 'IN'),
+      ],
       title: 'WheresMyMoney',
       scaffoldMessengerKey: scaffoldMessengerKey,
       theme: ThemeData(
@@ -2219,8 +2830,31 @@ class _MyAppState extends State<MyApp> {
 class HowToScreen extends StatelessWidget {
   const HowToScreen({super.key});
 
+  // For table of contents
+  void scrollTo(GlobalKey key) {
+    final ctx = key.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(ctx,
+          duration: Duration(milliseconds: 400), alignment: 0.1);
+    }
+  }
+
+  void _launchURL(String url) async {
+    final uri = Uri.parse(url);
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri);
+    } else {
+      throw 'Could not launch $url';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+
+    // For table of contents
+    final controller = ScrollController();
+    final keys = List.generate(7, (_) => GlobalKey());
+
     return
       WillPopScope(
         onWillPop: () async {
@@ -2242,58 +2876,93 @@ class HowToScreen extends StatelessWidget {
         ),
       ),
       body: SingleChildScrollView(
+        controller: controller,
         padding: EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text("\n1. Import Bank Transactions from SMS",
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            SizedBox(height: 12),
+            Text(" Table of Contents\n",
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
+            ...List.generate(7, (i) {
+              final titles = [
+                "1. Introduction",
+                "2. Import Bank Data from SMS",
+                "3. Import Bank Statement File",
+                "4. Import Any CSV File",
+                "5. Import Stock Price CSV File",
+                "6. Create New Chart",
+                "7. View Saved Charts",
+              ];
+              return InkWell(
+                onTap: () => scrollTo(keys[i]),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6.0),
+                  child: Text(titles[i],
+                      style: TextStyle(
+                          color: Colors.blue, fontSize: 15)),
+                ),
+              );
+            }),
+            SizedBox(height: 24),
+            Container(key: keys[0]),
+            Text("\n Introduction",
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
             SizedBox(height: 8),
             Text(
-                "\nReads transactions from SMS and identifies the user's Credit-Card and Bank-Account numbers.\n\nUser can select and view the transactions for some or all of them:",
+                "\nBegin by selecting your preferred currency under 'Settings' if it's not set automatically.\n\nFeatures:\n\na. Import transactions from SMS or Bank Statement.\n\nb. Import transactions or stock price from any CSV file.\n\nc. Create a new transaction or stock price chart.\n\n\nYou can create custom transactions inside these charts and analyze them in Chart or List view.\n\nMoreover you can save charts, export to CSV and even import charts shared by your friends!",
                 style: TextStyle(fontSize: 15)),
-            SizedBox(height: 16),
+            SizedBox(height: 30),
+            Container(key: keys[1]),
+            Text("\n Import Bank Data from SMS",
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
+            SizedBox(height: 8),
+            Text(
+                "\nReads transactions from SMS and identifies the user's Credit-Cards and Bank-Accounts.\n\nYou can select and view the transactions for some or all of them:",
+                style: TextStyle(fontSize: 15)),
+            SizedBox(height: 30),
             Center(
               child: Container(
                 decoration: BoxDecoration(
                   border: Border.all(color: Colors.grey.shade800),
                 ),
-                child: Image.asset('assets/howto1.jpeg',
+                child: Image.asset('assets/howto1.png',
                     height: 500, fit: BoxFit.cover),
               ),
             ),
             SizedBox(height: 8),
             Text(
-                "\nUser can add / remove custom transactions to the chart by clicking here:",
+                "\nYou can add / remove custom transactions to the chart by clicking here:",
                 style: TextStyle(fontSize: 15)),
-            SizedBox(height: 16),
+            SizedBox(height: 30),
             Center(
               child: Container(
                 decoration: BoxDecoration(
                   border: Border.all(color: Colors.grey.shade800),
                 ),
-                child: Image.asset('assets/howto2.jpeg',
+                child: Image.asset('assets/howto2.png',
                     height: 500, fit: BoxFit.cover),
               ),
             ),
             SizedBox(height: 8),
             Text(
-                "\nAccount type can be ACCOUNT / CARD for SMS transactions.",
+                "\nFor SMS transactions, values for Account Type can be either 'ACCOUNT' or 'CARD'.",
                 style: TextStyle(fontSize: 15)),
             SizedBox(height: 8),
-            Text("\n\n2. Import Bank Statement File",
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            Container(key: keys[2]),
+            Text("\n\n Import Bank Statement File",
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
             SizedBox(height: 8),
             Text(
-                "\nImport Bank-Account or Credit-Card Statement file in CSV/XLXS format.\n\nIf there are multiple tables in the spreadsheet, user will be prompted to select a specific table or hit Next until found:",
+                "\nImport Bank-Account or Credit-Card Statement file in CSV/XLXS format.\n\nIf there are multiple tables in the spreadsheet, you will be prompted to select a specific table or hit Next until found:",
                 style: TextStyle(fontSize: 15)),
-            SizedBox(height: 16),
+            SizedBox(height: 30),
             Center(
               child: Container(
                 decoration: BoxDecoration(
                   border: Border.all(color: Colors.grey.shade800),
                 ),
-                child: Image.asset('assets/howto3.jpeg',
+                child: Image.asset('assets/howto3.png',
                     height: 500, fit: BoxFit.cover),
               ),
             ),
@@ -2301,85 +2970,322 @@ class HowToScreen extends StatelessWidget {
             Text(
                 "\nThe spreadsheet *must* contain below mandatory columns and their values should be in acceptable ISO format:",
                 style: TextStyle(fontSize: 15)),
-            SizedBox(height: 16),
+            SizedBox(height: 30),
             Center(
               child: Container(
                 decoration: BoxDecoration(
                   border: Border.all(color: Colors.grey.shade800),
                 ),
-                child: Image.asset('assets/howto4.jpeg',
+                child: Image.asset('assets/howto4.png',
                     height: 500, fit: BoxFit.cover),
               ),
             ),
-            SizedBox(height: 16),
-            Text("\n\n3. Import Any CSV File",
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            SizedBox(height: 30),
+            Container(key: keys[3]),
+            Text("\n\n Import Any CSV File",
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
             SizedBox(height: 8),
             Text(
                 "\nImport any spreadsheet file in CSV/XLXS format.\n\nThe spreadsheet *must* contain below mandatory columns and values should be in acceptable ISO format:",
                 style: TextStyle(fontSize: 15)),
-            SizedBox(height: 16),
+            SizedBox(height: 30),
             Center(
               child: Container(
                 decoration: BoxDecoration(
                   border: Border.all(color: Colors.grey.shade800),
                 ),
-                child: Image.asset('assets/howto5.jpeg',
+                child: Image.asset('assets/howto5.png',
                     height: 500, fit: BoxFit.cover),
               ),
             ),
             Text(
                 "\nNote: A new line will be plotted in the chart for each unique 'Type'. 'Type' is not limited to Credit/Debit for transactions, and can be used creatively.\n\nFor example: 'Type' can be mapped to 'Stock Name' column in a CSV to visualize multiple stock price movement as below:",
                 style: TextStyle(fontSize: 15)),
-            SizedBox(height: 16),
+            SizedBox(height: 30),
             Center(
               child: Container(
                 decoration: BoxDecoration(
                   border: Border.all(color: Colors.grey.shade800),
                 ),
-                child: Image.asset('assets/howto6.jpeg',
+                child: Image.asset('assets/howto6.png',
                     height: 500, fit: BoxFit.cover),
               ),
             ),
-            SizedBox(height: 16),
-            Text("\n\n4. Create New Chart",
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            SizedBox(height: 30),
+            Container(key: keys[4]),
+            Text("\n\n Import Stock Price CSV File",
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
+            SizedBox(height: 8),
+            RichText(
+              text: TextSpan(
+                style: const TextStyle(color: Colors.white, fontSize: 15),
+                children: [
+                  const TextSpan(
+                      text:
+                      '\nImport any spreadsheet file in CSV/XLXS format containing stock price data.\n\nYou can view and download historical stock prices from public sources, for example:\n\n'),
+                  TextSpan(
+                    text: 'https://www.bseindia.com/corporates/List_Scrips.html\n\n',
+                    style: const TextStyle(
+                      color: Colors.blue,
+                      decoration: TextDecoration.underline,
+                    ),
+                    recognizer: TapGestureRecognizer()
+                      ..onTap = () {
+                        _launchURL(
+                            'https://www.bseindia.com/corporates/List_Scrips.html');
+                      },
+                  ),
+                  TextSpan(
+                    text:
+                    'https://www.bseindia.com/stock-share-price/infosys-ltd/INFY/500209/.\n\n',
+                    style: const TextStyle(
+                      color: Colors.blue,
+                      decoration: TextDecoration.underline,
+                    ),
+                    recognizer: TapGestureRecognizer()
+                      ..onTap = () {
+                        _launchURL(
+                            'https://www.bseindia.com/stock-share-price/infosys-ltd/INFY/500209/');
+                      },
+                  ),
+                  const TextSpan(
+                      text:
+                      'The spreadsheet *must* contain below mandatory columns and values should be in acceptable ISO format:'),
+                ],
+              ),
+            ),
+            SizedBox(height: 30),
+            Center(
+              child: Container(
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.grey.shade800),
+                ),
+                child: Image.asset('assets/howto7.png',
+                    height: 500, fit: BoxFit.cover),
+              ),
+            ),
+            SizedBox(height: 30),
+            Container(key: keys[5]),
+            Text("\n\n Create New Chart",
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
             SizedBox(height: 8),
             Text(
-                "\nCreate a new chart containing a dummy custom transaction with temporary entries for 'Datetime', 'Type' and 'Value'.\n\nUser can modify or add more custom transactions to it:",
+                "\nCreate a new chart containing a dummy custom transaction with temporary entries for 'Datetime', 'Type' and 'Value'. You can add more Types and custom transactions to it.\n\nEach Type will have a separate chart. Type could be Credit / Debit / Stock Name etc depending on your usecase:",
                 style: TextStyle(fontSize: 15)),
-            SizedBox(height: 16),
+            SizedBox(height: 30),
             Center(
               child: Container(
                 decoration: BoxDecoration(
                   border: Border.all(color: Colors.grey.shade800),
                 ),
-                child: Image.asset('assets/howto7.jpeg',
+                child: Image.asset('assets/howto8.png',
                     height: 500, fit: BoxFit.cover),
               ),
             ),
-            SizedBox(height: 16),
-            Text("\n\n5. Saved Charts",
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            SizedBox(height: 30),
+            Container(key: keys[6]),
+            Text("\n\n View Saved Charts",
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 20)),
             SizedBox(height: 8),
             Text(
                 "\nView any chart saved on your device. Long-press a saved chart to delete or export it. \n\nNote: Saved charts can be exported to a file for easy sharing. A shared file can then be imported again easily using the 'Import any CSV File' feature:",
                 style: TextStyle(fontSize: 15)),
-            SizedBox(height: 16),
+            SizedBox(height: 30),
             Center(
               child: Container(
                 decoration: BoxDecoration(
                   border: Border.all(color: Colors.grey.shade800),
                 ),
-                child: Image.asset('assets/howto8.jpeg',
+                child: Image.asset('assets/howto9.png',
                     height: 500, fit: BoxFit.cover),
               ),
             ),
-            SizedBox(height: 16),
+            SizedBox(height: 30),
           ],
         ),
       ),
     ),
       );
+  }
+}
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  _SettingsScreenState createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  final box = GetStorage();
+  bool isAppLockEnabled = false;
+  String? selectedCurrencyCode;
+
+  // For App lock
+  final LocalAuthentication auth = LocalAuthentication();
+  Future<bool> _authenticateWithBiometrics() async {
+    try {
+      bool canCheckBiometrics = await auth.canCheckBiometrics;
+      bool isDeviceSupported = await auth.isDeviceSupported();
+      if (!canCheckBiometrics || !isDeviceSupported) return false;
+
+      bool didAuthenticate = await auth.authenticate(
+        localizedReason: 'Please authenticate to enable App Lock',
+        options: const AuthenticationOptions(
+          biometricOnly: false, // Allows PIN/Pattern too
+          stickyAuth: true,
+        ),
+      );
+      return didAuthenticate;
+    } catch (e) {
+      scaffoldMessengerKey.currentState?.showSnackBar(
+        SnackBar(content: Text("Biometric auth error: ${e.toString()}")),
+      );
+      return false;
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+
+    isAppLockEnabled = box.read('enableAppLock') ?? false;
+    selectedCurrencyCode = box.read('selectedCurrency') ?? '';
+  }
+
+
+
+  @override
+  Widget build(BuildContext context) {
+    return WillPopScope(
+      onWillPop: () async {
+        await AdManager.showExitAdIfNeeded(context);
+        return true;
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            "Settings",
+            style: TextStyle(
+              fontWeight: FontWeight.w200,
+              fontSize: 22,
+            ),
+          ),
+        ),
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Currency setting
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text("Set Currency", style: TextStyle(fontSize: 18)),
+                trailing: Text(
+                  selectedCurrencyCode ?? '',
+                  style: TextStyle(fontSize: 16, color: Colors.white),
+                ),
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => SetCurrencyScreen()),
+                  );
+
+                  // Refresh the selected currency after returning
+                  setState(() {
+                    selectedCurrencyCode = box.read('selectedCurrency') ??
+                        NumberFormat.simpleCurrency().currencyName;
+                  });
+
+                },
+              ),
+              Divider(color: Colors.grey.shade600),
+              // App Lock setting
+              CheckboxListTile(
+                title: Text("Enable App Lock", style: TextStyle(fontSize: 18)),
+                value: isAppLockEnabled,
+                onChanged: (value) async {
+                  if (value == true) {
+                    bool didAuthenticate = await _authenticateWithBiometrics();
+                    if (didAuthenticate) {
+                      setState(() {
+                        isAppLockEnabled = true;
+                        box.write('enableAppLock', true);
+                      });
+                    }
+                  } else {
+                    setState(() {
+                      isAppLockEnabled = false;
+                      box.write('enableAppLock', false);
+                    });
+                  }
+                },
+                controlAffinity: ListTileControlAffinity.trailing,
+                contentPadding: EdgeInsets.zero,
+              ),
+
+              Divider(color: Colors.grey.shade600),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SetCurrencyScreen extends StatefulWidget {
+  @override
+  _SetCurrencyScreenState createState() => _SetCurrencyScreenState();
+}
+
+class _SetCurrencyScreenState extends State<SetCurrencyScreen> {
+  final box = GetStorage();
+  String? selectedCurrencyCode;
+
+  final List<Currency> currencies = allCurrencies;
+
+  @override
+  void initState() {
+    super.initState();
+
+    // Get currency from storage or default to system locale
+    selectedCurrencyCode = box.read('selectedCurrency') ??
+        NumberFormat.simpleCurrency().currencyName;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    currencies.sort((a, b) => a.code.compareTo(b.code));
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          "Select Currency",
+          style: TextStyle(
+            fontWeight: FontWeight.w200,
+            fontSize: 22,
+          ),
+        ),
+      ),
+      body: ListView.builder(
+        itemCount: currencies.length,
+        itemBuilder: (context, index) {
+          final currency = currencies[index];
+          final isSelected = currency.code == selectedCurrencyCode;
+
+          return ListTile(
+            title: Text("${currency.code} (${currency.symbols})"),
+            trailing: isSelected ? Icon(Icons.check, color: Colors.green) : null,
+            onTap: () {
+              setState(() {
+                selectedCurrencyCode = currency.code;
+              });
+              box.write('selectedCurrency', currency.code);
+              Navigator.pop(context); // Return after selection
+            },
+          );
+        },
+      ),
+    );
   }
 }

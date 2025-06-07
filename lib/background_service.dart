@@ -6,6 +6,8 @@ import 'notifications_service.dart'; // For displaying notification (showInstant
 import 'transaction_parser.dart'; // For sms parsing (fetchTransactions)
 import 'package:intl/intl.dart'; // For custom date parsing in sms (parseStrict)
 
+import 'currency_helper.dart'; // For getPrimaryCurrencySymbol
+
 /// In the background service, periodically check time and show notification at 7.30PM with total expense amounts for today and yesterday.
 void onStart(ServiceInstance service) async {
   Timer.periodic(const Duration(minutes: 1), (_) async {
@@ -19,11 +21,13 @@ void onStart(ServiceInstance service) async {
       final totalYesterday =
           await calculateExpenseForDate(now.subtract(const Duration(days: 1)));
 
+      final currencySymbol = getPrimaryCurrencySymbol();
+
       final title = totalToday != 0
-          ? "Rs. ${totalToday.toStringAsFixed(2)} spent today till now."
+          ? "$currencySymbol. ${totalToday.toStringAsFixed(2)} spent today till now."
           : "Show me the money!";
       final body = totalYesterday != 0
-          ? "You spent total Rs. ${totalYesterday.toStringAsFixed(2)} yesterday. Review your transactions today!"
+          ? "You spent total $currencySymbol. ${totalYesterday.toStringAsFixed(2)} yesterday. Review your transactions today!"
           : "Add and review your transactions today!";
 
       await showInstantNotification(

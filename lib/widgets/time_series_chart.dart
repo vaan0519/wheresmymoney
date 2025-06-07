@@ -7,6 +7,8 @@ import 'dart:convert'; // For encoding/decoding saved data to/from json (jsonDec
 import '../interstitial_ad_manager.dart'; // For ads (InterstitialAdManager)
 import 'package:google_mobile_ads/google_mobile_ads.dart'; // For ads (MobileAds)
 
+import 'package:wheresmymoney/currency_helper.dart'; // For getPrimaryCurrencySymbol
+
 // ---------- Helper classes start ------------
 
 /// Helper class for picking date and time in AddCustomTransactionScreen (_handleTimestampFieldTap)
@@ -87,6 +89,54 @@ class CustomTransactionStorage {
     //print("Saving: $jsonString");
   }
 }
+
+
+/// Helper class for saving and fetching a Map<String, String>
+class CustomMerchantCategoryStorage {
+  static final box = GetStorage();
+
+  static Map<String, String> load() {
+    final stored = box.read('customMerchantCategories');
+    if (stored != null) {
+      if (stored is String) {
+        final Map<String, dynamic> map = jsonDecode(stored);
+        return map.map((key, value) => MapEntry(key, value.toString()));
+      } else if (stored is Map) {
+        return Map<String, String>.from(stored.map((key, value) => MapEntry(key, value.toString())));
+      }
+    }
+    return {};
+  }
+
+  static Future<void> save(Map<String, String> data) async {
+    final jsonString = jsonEncode(data);
+    await box.write('customMerchantCategories', jsonString);
+  }
+}
+
+/// Helper class for saving and fetching a List<String>
+class CustomCategoryStorage {
+  static final box = GetStorage();
+
+  static List<String> load() {
+    final stored = box.read('customCategories');
+    if (stored != null) {
+      if (stored is String) {
+        final List<dynamic> list = jsonDecode(stored);
+        return list.map((e) => e.toString()).toList();
+      } else if (stored is List) {
+        return List<String>.from(stored.map((e) => e.toString()));
+      }
+    }
+    return [];
+  }
+
+  static Future<void> save(List<String> data) async {
+    final jsonString = jsonEncode(data);
+    await box.write('customCategories', jsonString);
+  }
+}
+
 
 /// Helper class to encapsulate aggregation parameters for chart data (_getAggregationParams).
 class AggregationParams {
@@ -286,7 +336,7 @@ List<Widget> _buildOverlayLabels({
         ),
         child: Center(
           child: Text(
-            "Rs. ${formatYAxisValue(dot.value, 1)}",
+            "${getPrimaryCurrencySymbol()}. ${formatYAxisValue(dot.value, 1)}",
             style: TextStyle(
               color: getColorForType(dot.series),
               fontSize: 11,
@@ -305,7 +355,9 @@ List<Widget> _buildOverlayLabels({
 class TimeSeriesChart extends StatefulWidget {
   final Map<String, List<dynamic>> data;
   final String chartName;
-  const TimeSeriesChart({super.key, required this.data, required this.chartName});
+  final String summaryMode;
+
+  const TimeSeriesChart({super.key, required this.data, required this.chartName, required this.summaryMode});
   @override
   _TimeSeriesChartState createState() => _TimeSeriesChartState();
 }
@@ -318,7 +370,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         IMP: dates/values/Types -> originalDates/Values/Types/ExtraData
 
     _updateDisplayData: (IMP Called before chart update)
-        _mergeCustomTransactionsIntoWidgetData:
+        _mergeCustomTxnRowsAndAddCategoryColToWidgetData:
             IMP: originalDates/Values/Types/ExtraData + Custom Txns -> widget.data
 
         IMP: widget.data -> dates/values/types
@@ -349,6 +401,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   String _selectedChartView = 'Line';
   Set<String> _selectedTypes = {};
 
+  String _selectedSummaryMode = 'Transaction';
+
   final ScrollController _scrollController = ScrollController();
 
   @override
@@ -361,6 +415,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   void initState() {
     super.initState();
 
+    _selectedSummaryMode = widget.summaryMode;
 
     MobileAds.instance.initialize(); // Initialize adaptive banner ads
     AdManager.loadRewardedInterstitialAd(); // Initialize rewarded interstitial ads
@@ -444,9 +499,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   // For both list view and line chart view
   String _formatYAxisValue(double value, int decimalPoints) {
     //TBDO Add billion and change C to Cr etc. Will need to allot extra space to y axis titles too.
-    if (value >= 1e7) return '${(value / 1e7).toStringAsFixed(decimalPoints)}C';
-    if (value >= 1e5) return '${(value / 1e5).toStringAsFixed(decimalPoints)}L';
-    if (value >= 1e3) return '${(value / 1e3).toStringAsFixed(decimalPoints)}K';
+    if (value >= 1e7 || value <= -1e7) return '${(value / 1e7).toStringAsFixed(decimalPoints)}C';
+    if (value >= 1e5 || value <= -1e5) return '${(value / 1e5).toStringAsFixed(decimalPoints)}L';
+    if (value >= 1e3 || value <= -1e3) return '${(value / 1e3).toStringAsFixed(decimalPoints)}K';
     return value.toStringAsFixed(decimalPoints);
   }
 
@@ -456,34 +511,49 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       return {
         'max': 'Max / Hour:',
         'avg': 'Avg / Hour:',
-        'total': 'Total / Day:'
+        'total': 'Total / Day:',
+        'high': 'High:',
+        'low': 'Low:',
+        'change': 'Change:'
       };
     } else if (_selectedPeriod == '7D') {
       return {
         'max': 'Max / Day:',
         'avg': 'Avg / Day:',
-        'total': 'Total / Week:'
+        'total': 'Total / Week:',
+        'high': 'High:',
+        'low': 'Low:',
+        'change': 'Change:'
       };
     } else if (_selectedPeriod == '1M') {
       return {
         'max': 'Max / Day:',
         'avg': 'Avg / Day:',
-        'total': 'Total / Month:'
+        'total': 'Total / Month:',
+        'high': 'High:',
+        'low': 'Low:',
+        'change': 'Change:'
       };
     } else if (_selectedPeriod == '1Y') {
       return {
         'max': 'Max / Month:',
         'avg': 'Avg / Month:',
-        'total': 'Total / Year:'
+        'total': 'Total / Year:',
+        'high': 'High:',
+        'low': 'Low:',
+        'change': 'Change:'
       };
     } else if (_selectedPeriod == '5Y') {
       return {
         'max': 'Max / Month:',
         'avg': 'Avg / Month:',
-        'total': 'Total / 5 Years:'
+        'total': 'Total / 5 Years:',
+        'high': 'High:',
+        'low': 'Low:',
+        'change': 'Change:'
       };
     } else {
-      return {'max': 'Max:', 'avg': 'Avg:', 'total': 'Total:'};
+      return {'max': 'Max:', 'avg': 'Avg:', 'total': 'Total:', 'high': 'High:', 'low': 'Low:', 'change': 'Change:'};
     }
   }
 
@@ -506,7 +576,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   // For list view (returns ordered CSV columns for the table)
   List<String> _getOrderedColumns(Map<String, dynamic> row) {
-    final preferred = ["Timestamp", "Type", "Value"];
+    final preferred = ["Timestamp", "Type", "Value", "Merchant", "Category", "Recurring"];
     final others = row.keys.where((key) => !preferred.contains(key)).toList();
     final orderedKeys = <String>[];
     for (final col in preferred) {
@@ -520,10 +590,16 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   // ---------- _updateDisplayData start (for line chart view build) ------------
 
-  void _mergeCustomTransactionsIntoWidgetData() {
+  void _mergeCustomTxnRowsAndAddCategoryColToWidgetData() {
     List<String> extraKeys = _originalExtraData.keys.toList();
     //print("extraKeys");
     //print(extraKeys);
+
+    // For category column
+    extraKeys.add('Category');
+    _originalExtraData['Category'] = [];
+    Map<String, String> customMerchantCategories = CustomMerchantCategoryStorage.load();
+
 
     List<Map<String, dynamic>> merged = [];
     int n = _originalDates.length;
@@ -535,8 +611,18 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       };
       for (var key in extraKeys) {
         List<dynamic> extraList = _originalExtraData[key]!;
-        row[key] = (i < extraList.length ? extraList[i] : '');
+        row[key] = (i < extraList.length ? extraList[i] : 'N/A');
       }
+      // Handle category based on merchant
+      row['Category'] = customMerchantCategories[row['Merchant'].toString().trim()] ?? "N/A";
+
+      //TBDO PRINT
+      /* print("row['Merchant']1 ${row['Merchant']}");
+      print("customMerchantCategories[row['Merchant']] ${row['Merchant']} ${customMerchantCategories[row['Merchant']]}");
+      for (var key in customMerchantCategories.keys) {
+        print("customMerchantCategories[key] $key ${customMerchantCategories[key]}");
+      } */
+
       merged.add(row);
     }
     List<Map<String, dynamic>> customTx =
@@ -547,6 +633,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           tx[key] = 'N/A';
         }
       }
+      // Handle category based on merchant
+      tx['Category'] = customMerchantCategories[tx['Merchant'].toString().trim()] ?? "N/A";
+      //TBDO print("tx['Merchant']1 ${tx['Merchant']}");
       merged.add(tx);
     }
     //print("merged");
@@ -596,7 +685,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   }
 
   void _aggregateByType(
-      List<DateTime> timestamps, DateTime Function(DateTime) keyGenerator) {
+      List<DateTime> timestamps, DateTime Function(DateTime) keyGenerator, Map<String, List<dynamic>> data) {
     _displayDatesByType.clear();
     _displayValuesByType.clear();
     _displayExtrasByType.clear();
@@ -615,12 +704,16 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       for (int idx in indices) {
         DateTime bucketKey = keyGenerator(_dates[idx]);
         if (alignedData.containsKey(bucketKey)) {
-          alignedData[bucketKey] = alignedData[bucketKey]! + _values[idx];
+          if (_selectedSummaryMode == "Stock") { // Closing price is set as aggregated value in case of 'Stock' mode.
+            alignedData[bucketKey] = _values[idx];
+          } else {
+            alignedData[bucketKey] = alignedData[bucketKey]! + _values[idx];
+          }
         }
       }
 
       // Get extra column keys (all keys except 'dates', 'values', and 'types').
-      List<String> extraKeys = widget.data.keys
+      List<String> extraKeys = data.keys
           .where((key) => key != 'dates' && key != 'values' && key != 'types')
           .toList();
 
@@ -634,9 +727,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       for (int idx in indices) {
         DateTime bucketKey = keyGenerator(_dates[idx]);
         for (var extraKey in extraKeys) {
-          var extraValue = widget.data[extraKey]?[idx];
+          var extraValue = data[extraKey]?[idx];
           if (extraValue != null) {
-            String formatted = "$extraValue\n(Rs. ${_values[idx]})";
+            String formatted = "$extraValue\n(${getPrimaryCurrencySymbol()}. ${_values[idx]})";
             if (alignedExtras[extraKey]![bucketKey] == null) {
               alignedExtras[extraKey]![bucketKey] = [formatted];
             } else if (alignedExtras[extraKey]![bucketKey] is List) {
@@ -666,15 +759,182 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     });
   }
 
+  String _getDaySuffix(int day) {
+    if (day >= 11 && day <= 13) return "th";
+    switch (day % 10) {
+      case 1:
+        return "st";
+      case 2:
+        return "nd";
+      case 3:
+        return "rd";
+      default:
+        return "th";
+    }
+  }
+
+  // IMP If a transactions value, type and merchant repeats then mark it as recurring transaction. A recurring transaction can be one of these based on the date: "Daily", day of the week like "Monday"/"Tuesday" etc, day of the month like "1st"/"2nd" etc, general time of month like "Month-Start" (ie within first week of month) or "Month-End" (ie within last week of month) etc.
+  Map<String, List> _identifyRecurringTransactions(Map<String, List> data) {
+    Map<String, List> newData = {};
+    if (data.containsKey('Merchant')) {
+      data.forEach((key, value) {
+        newData[key] = List.from(value);
+      });
+
+      // Initialize empty Recurring column
+      newData['Recurring'] = List.filled(_values.length, 'N/A');
+
+      // Recurrence detection logic
+      List<dynamic> rawMerchants = data['Merchant'] as List;
+      List<String> merchants = rawMerchants.map((e) => e.toString()).toList();
+
+      Map<String, List<int>> recurringIndices = {};
+
+      for (int i = 0; i < _values.length; i++) {
+        String key = "${_values[i]}|${_types[i]}|${merchants[i]}";
+        if (_values[i] > 190000) {
+          //print("salary? $key");
+          //print("data['Merchant'][i] " + data['Merchant']![i].toString());
+          //print("data['Merchant'][i] " + data['Merchant']![i].toString());
+        }
+
+        recurringIndices.putIfAbsent(key, () => []).add(i);
+      }
+
+      recurringIndices.forEach((key, indices) {
+
+        if (indices.length < 3) return;
+        //print("key: " + key);
+
+        List<DateTime> recurringDates =
+        indices.map((i) => _dates[i]).toList()..sort();
+        recurringDates = recurringDates.reversed.toList();
+
+        String recurrenceLabel = "Random"; // Default if no pattern
+
+        if (recurringDates.length >= 3) {
+          List<int> dayGaps = [];
+          for (int j = 1; j < recurringDates.length; j++) {
+            dayGaps.add(recurringDates[j-1].difference(recurringDates[j]).inDays);
+          }
+
+          double avgGap = dayGaps.reduce((a, b) => a + b) / dayGaps.length;
+
+          if (avgGap.round() == 1) {
+            recurrenceLabel = "Daily";
+          } else if ([6, 7, 8].contains(avgGap.round())) {
+            recurrenceLabel = "Every " + DateFormat.E().format(recurringDates[0]); // e.g., Monday
+          } else if (avgGap >= 25 && avgGap <= 35) {
+            int day = recurringDates[0].day;
+            if (day <= 7) {
+              recurrenceLabel = "Month-Start";
+            } else if (day >= 25) {
+              recurrenceLabel = "Month-End";
+            } else {
+              recurrenceLabel = "${day}${_getDaySuffix(day)} of month";
+            }
+          } else if (avgGap >= 320 && avgGap <= 380) {
+            // Approx. 1 year recurrence
+            recurrenceLabel = "Yearly " + DateFormat.MMM().format(recurringDates[0]); // "Jan", "Feb", etc.
+          }
+        }
+
+        for (int i in indices) {
+          newData['Recurring']?[i] = recurrenceLabel;
+        }
+      });
+    }
+    return newData;
+  }
+
+  // IMP Auto-detect categories for some merchants like zomato, swiggy etc
+  Map<String, List> _identifyCategoriesOfTransactions(Map<String, List> data) {
+    Map<String, List> newData = {};
+    if (data.containsKey('Merchant')) {
+      data.forEach((key, value) {
+        newData[key] = List.from(value);
+      });
+
+      // Category detection logic
+      List<String> merchants = (data['Merchant'] as List).map((e) => e.toString()).toList();
+      List<String> categories = (data['Category'] as List).map((e) => e.toString()).toList();
+
+      final Map<String, List<String>> categoryPatterns = {
+        'Insurance':                ['policy'],
+        'Education':                ['iikigai', 'education'],
+        'Investments':              ['zerodha', 'icicidirect', 'groww'],
+        'Personal Care':            ['salon', 'saloon', 'mens', 'womens', 'spa', 'hair', 'body', 'yoga', 'meditation'],
+        'Medical':                  ['apollo', 'ramdev', 'medical', 'pharm', 'hospital', 'clinic', 'columbia phoen', 'care', 'dalvkot'],
+        'Food & Dining':            ['adyar ananda','anand sweets','art of delight','bake','bar','beverage','bier','bistro','bundl','cafe','cake','cassoi','chaat','kapers','chaayo','chai','chocolate','chulha','coffee','cookie','coquet','corner house','corridor seven','costa','desserts','dilli','district','dining','dine','dominos','eat','empire','fast food','fastfood','feast','food','theobrama','halidrams','hard rock','hoysala village','hunger','ice cream','apsara','icecream','ideals','kaapi','katta','kfc','laddoo','liquor','mitti','momo','mooch marod','mtr','nagarjuna','naived','paper and pie','pitcher','popeyes','rameshwaram','ras kunj','restaurant','sling','smokey','smoor','sodexo','spirit','subway','sweets','swiggy','taco bell','tea','toscano','treat','truffles','udupi','wine','woodys','zomato','muffin','pastry','pizza','burger','mcdonalds','dosa'],
+        'Leisure & Entertainment':  ['bigtree','bookmyshow','sonyliv','netflix','primevideo','hotstar'],
+        'Shopping & Groceries':     ['basket','bazar','bazaar','designs','myntra','dream baby','enterprise','fancy','flipkart','fresh','mart','garment','geddit','grofers','hamelys','licious','life style','lifestyle','loyal world','market','nexus','pantaloons','retail','westside','zepto','zudio','aditya birla fa','blinkit','bata','amazon'],
+        'Bills & Utilities':        ['act broadband','broadband','internet','fuel','urban company','urbanclap','billdesktez','bpcl','google','payu','rzpx','india clearing','indiaclearing','infibeam','amazon pay','blue dart','bluedart','razorpay'],
+        'Travel':                   ['travel','airbnb','metro','bangalore inter','tours','beach','hotel','bus','magic bus','make my trip','trip','makemytrip','mmt','ola','uber','parking zoomcar','bmtc','resort','villa','hostel','stay','booking'],
+      };
+
+      for (int i = 0; i < _values.length; i++) {
+        if (categories[i] == "N/A") {
+          final m = merchants[i].toLowerCase();
+          String bestCat = '';
+          int bestLen = 0;
+
+          // find the category whose any pattern shares the longest prefix with m
+          categoryPatterns.forEach((cat, patterns) {
+            for (var pat in patterns) {
+              final p = pat.toLowerCase();
+              var len = 0;
+              while (len < m.length && len < p.length && m[len] == p[len]) {
+                len++;
+              }
+              if (len > bestLen) {
+                bestLen = len;
+                bestCat = cat;
+              }
+            }
+          });
+
+          // only assign if we have at least 4 matching prefix chars
+          if (bestLen >= 4) {
+            newData['Category']![i] = bestCat;
+          }
+        }
+      }
+    }
+    return newData;
+  }
+
   // Updated value for these variables can require chart redraw: currentIndex, selectedPeriod, added/removed custom transactions etc.
   void _updateDisplayData() {
     setState(() {
       _isLoading = true;
     });
-    _mergeCustomTransactionsIntoWidgetData();
+    _mergeCustomTxnRowsAndAddCategoryColToWidgetData();
+
     _dates = List<DateTime>.from(widget.data['dates'] as List);
     _values = List<double>.from(widget.data['values'] as List);
     _types = List<String>.from(widget.data['types'] as List);
+
+
+
+
+
+
+
+    Map<String, List> newData = _identifyRecurringTransactions(widget.data);
+    newData = _identifyCategoriesOfTransactions(newData);
+
+
+
+
+
+
+
+
+
+
+
+
+
 
     if (_currentIndex >= _dates.length || _currentIndex < 0) {
       //print("currentIndex: $currentIndex, dates.length: ${dates.length}");
@@ -687,6 +947,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       _generateTimestamps(params.startDate,
           interval: 1, count: params.count, type: params.type),
       params.keyGenerator,
+      newData.isEmpty? widget.data : newData
     );
     setState(() {
       _isLoading = false;
@@ -723,25 +984,28 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             'Timestamp': _formatTimestamp(filteredDates[i]),
             'rawDate': filteredDates[i],
             'rawTimestamp': filteredDates[i],
-            'Value': "Rs. ${_formatYAxisValue(filteredValues[i], 2)}",
+            'Value': "${getPrimaryCurrencySymbol()}. ${_selectedSummaryMode != "Stock"? _formatYAxisValue(filteredValues[i], 2): filteredValues[i]}",
             'Type': type,
           };
           if (_selectedPeriod == '1D') {
-            widget.data.forEach((key, valueList) {
-              if (key != 'dates' && key != 'values' && key != 'types') {
-                //print("displayExtrasByType");
-                //print(displayExtrasByType[type]![key]);
+            _displayExtrasByType[type]!.forEach((key, valueList) {
+              //print("displayExtrasByType");
+              //print(displayExtrasByType[type]![key]);
 
-                var extraData = _displayExtrasByType[type]![key]?[i];
-                if (extraData != null) {
-                  if (extraData is List) {
-                    row[key] = extraData.join(",\n");
-                  } else {
-                    row[key] = extraData;
-                  }
+              // Capitalize first letter of key
+              String capitalizedKey = key.isNotEmpty
+                  ? key[0].toUpperCase() + key.substring(1)
+                  : '';
+
+              var extraData = _displayExtrasByType[type]![key]?[i];
+              if (extraData != null) {
+                if (extraData is List) {
+                  row[capitalizedKey] = extraData.join(",\n");
                 } else {
-                  row[key] = "NA";
+                  row[capitalizedKey] = extraData;
                 }
+              } else {
+                row[capitalizedKey] = "NA";
               }
             });
           }
@@ -870,6 +1134,26 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     }
   }
 
+  void _handleCategoryTap(String merchant) async {
+    List<String> merchantSplit = merchant.split('\n(');
+    //TBDO print("merchant $merchant\n\n\n");
+    String merchantName = merchantSplit.isNotEmpty ? merchantSplit[0].trim() : merchant;
+
+
+    final updated = await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => SetMerchantCategoryScreen(
+            merchantName: merchantName),
+      ),
+    );
+    if (updated == true) {
+      setState(() {
+        _updateDisplayData();
+      });
+    }
+  }
+
   void _handleTimestampTap(DateTime tappedDate) {
     if (_selectedPeriod == '7D' || _selectedPeriod == '1M') {
       setState(() {
@@ -902,7 +1186,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     }
   }
 
-  // ---------- _handleAddToChartMenuSelection start ------------
+  // ---------- _handleEditChartMenuSelection start ------------
 
   List<String> _getExistingColumns() {
     List<String> cols = ["Timestamp", "Type", "Value"];
@@ -918,13 +1202,13 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     return cols;
   }
 
-  Future<void> _handleAddToChartMenuSelection(String value) async {
+  Future<void> _handleEditChartMenuSelection(String value) async {
     //print("Selected: $value");
     if (value == 'Add / Remove Transactions') {
       final updated = await Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (context) => CustomTransactionScreen(
+          builder: (context) => CustomTransactionsScreen(
               chartName: widget.chartName,
               existingColumns: _getExistingColumns()),
         ),
@@ -934,12 +1218,78 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           _updateDisplayData();
         });
       }
-    } else if (value == 'Add Budget') {
+    } else if (value == "Set Chart Mode : 'Transaction'") {
       //print("Selected: $value");
+      setState(() {
+        _selectedSummaryMode = "Transaction";
+        _updateDisplayData();
+      });
+    } else if (value == "Set Chart Mode : 'Stock'") {
+      //print("Selected: $value");
+      setState(() {
+        _selectedSummaryMode = "Stock";
+        _updateDisplayData();
+      });
+    } else if (value == "See Recurring Transactions") {
+      final columnMap = _identifyRecurringTransactions(widget.data);
+
+      final seen = <String>{};
+      final uniqueRecurringTxns = <Map<String, dynamic>>[];
+
+      final int rowCount = columnMap["Recurring"]?.length ?? 0;
+
+      for (int i = 0; i < rowCount; i++) {
+        final recurringValue = columnMap["Recurring"]?[i]?.toString() ?? 'N/A';
+        final txnSignature = "${columnMap["values"]?[i]}|${columnMap["types"]?[i]}|${columnMap["Merchant"]?[i]}";
+        if (recurringValue != "N/A" && !seen.contains(txnSignature)) {
+          seen.add(txnSignature);
+
+          final row = {
+            "Recurring": recurringValue,
+            "Type": columnMap["types"]?[i]?.toString() ?? '',
+            "Value": columnMap["values"]?[i],
+            "Merchant": columnMap["Merchant"]?[i]?.toString() ?? '',
+          };
+
+          uniqueRecurringTxns.add(row);
+        }
+      }
+
+      if (uniqueRecurringTxns.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("No recurring transactions found.")),
+        );
+        return;
+      }
+
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => RecurringTransactionsScreen(
+            recurringTxns: uniqueRecurringTxns,
+          ),
+        ),
+      );
+
+
+    } else if (value == "Add / Remove Categories") {
+      final updated = await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (context) => CustomCategoriesScreen(
+              chartName: widget.chartName,
+              existingColumns: _getExistingColumns()),
+        ),
+      );
+      if (updated == true) {
+        setState(() {
+          _updateDisplayData();
+        });
+      }
     }
   }
 
-  // ---------- _handleAddToChartMenuSelection end ------------
+  // ---------- _handleEditChartMenuSelection end ------------
 
   void _handlePeriodButtonPressed(String period) {
     setState(() {
@@ -959,6 +1309,20 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   @override
   Widget build(BuildContext context) {
+    PopupMenuItem<String> popupMenuItem;
+    if (_selectedSummaryMode == "Transaction") {
+      popupMenuItem = PopupMenuItem<String>(
+        value: "Set Chart Mode : 'Stock'",
+        child: Text("Set Chart Mode : 'Stock'"),
+      );
+    } else {
+      popupMenuItem = PopupMenuItem<String>(
+        value: "Set Chart Mode : 'Transaction'",
+        child: Text("Set Chart Mode : 'Transaction'"),
+      );
+    }
+
+
     List<Map<String, dynamic>> customTransactions =
         CustomTransactionStorage.load(widget.chartName);
     if ((_dates.isEmpty || _values.isEmpty || _types.isEmpty) &&
@@ -1108,21 +1472,43 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                       ),
                       Positioned(
                         right: 0,
+
+
                         child: PopupMenuButton<String>(
+                          offset: Offset(0, 10), // shifts the entire menu 8px down
+                          shape: RoundedRectangleBorder(
+                            side: BorderSide(
+                              color: Colors.grey.shade700, // border color
+                              width: 1.0,                  // border width
+                            ),
+                            borderRadius: BorderRadius.circular(10.0),
+                          ),
                           icon: Icon(
-                            Icons.add_chart,
+                            Icons.edit_sharp,
                             color: Colors.blue.shade200,
                             size: 28,
                           ),
-                          onSelected: _handleAddToChartMenuSelection,
-                          itemBuilder: (BuildContext context) =>
-                              <PopupMenuEntry<String>>[
+                          onSelected: _handleEditChartMenuSelection,
+                          itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
                             PopupMenuItem<String>(
                               value: 'Add / Remove Transactions',
                               child: Text('Add / Remove Transactions'),
                             ),
+                            PopupMenuItem<String>(
+                              value: 'Add / Remove Categories',
+                              child: Text('Add / Remove Categories'),
+                            ),
+                            PopupMenuItem<String>(
+                              value: 'See Recurring Transactions',
+                              child: Text('See Recurring Transactions'),
+                            ),
+                            popupMenuItem,
                           ],
                         ),
+
+
+
+
                       ),
                     ],
                   ),
@@ -1533,7 +1919,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                                                     type]![
                                                                 dataIndex];
                                                         return LineTooltipItem(
-                                                          '${_formatTooltipTimestamp(timestamp)}: ${_formatYAxisValue(value, 1)}',
+                                                          '${_formatTooltipTimestamp(timestamp)}: ${_selectedSummaryMode != "Stock"?_formatYAxisValue(value, 1) : value}',
                                                           TextStyle(
                                                             color:
                                                                 _getColorForType(
@@ -1700,7 +2086,62 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                                             ),
                                                           ),
                                                         );
-                                                      } else {
+                                                      }
+                                                      else if (header ==
+                                                          "Category") {
+
+                                                        final rawText = row[header].toString();
+                                                        final parts = rawText.split(',\n');
+
+                                                        //TBDO PRINT
+                                                        /*print("parts");
+                                                        for (var part in parts) {
+                                                          print("part ${part}");
+                                                        }*/
+
+
+                                                        final rawMerchant = row['Merchant'].toString();
+                                                        final merchantParts = rawMerchant.split(',\n');
+
+                                                        return Column(
+                                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                                          children: [
+                                                            for (int i = 0; i < parts.length; i++) ...[
+                                                              InkWell(
+                                                                onTap: () {
+                                                                  _handleCategoryTap(merchantParts[i].trim());
+                                                                },
+                                                                child: Container(
+                                                                  width: ['timestamp', 'type', 'value']
+                                                                      .contains(header.toString().toLowerCase())
+                                                                      ? 120
+                                                                      : 170,
+                                                                  padding: EdgeInsets.symmetric(horizontal: 8.0),
+                                                                  child: Text(
+                                                                    parts[i].trim() + (i != parts.length - 1?',':''),
+                                                                    style: TextStyle(
+                                                                      decoration: _selectedPeriod != '1D'
+                                                                          ? null
+                                                                          : TextDecoration.underline,
+                                                                      decorationColor: Colors.blue.shade400,
+                                                                      decorationThickness: 2.0,
+                                                                      color: _selectedPeriod != '1D'
+                                                                          ? Colors.grey[400]
+                                                                          : Colors.blue.shade400,
+                                                                      fontSize: 16,
+                                                                    ),
+                                                                    textAlign: TextAlign.center,
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ],
+                                                        );
+
+
+
+                                                      }
+                                                      else {
                                                         return Container(
                                                           width: [
                                                             'timestamp',
@@ -1868,6 +2309,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                 final entry = typeEntries[colIndex];
                                 String type = entry.key;
                                 List<double> values = entry.value;
+
+                                // Calculate summary values
                                 double sum = values.fold(
                                     0.0, (total, value) => total + value);
                                 double max =
@@ -1875,6 +2318,35 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                 double avg = values.isNotEmpty
                                     ? sum / values.length
                                     : 0.0;
+
+
+                                double opening = 0;
+                                double closing = 0;
+                                // Find first non-zero value
+                                for (var v in values) {
+                                  if (v != 0) {
+                                    opening = v;
+                                    break;
+                                  }
+                                }
+                                // Find last non-zero value
+                                for (var i = values.length - 1; i >= 0; i--) {
+                                  if (values[i] != 0) {
+                                    closing = values[i];
+                                    break;
+                                  }
+                                }
+                                double change = closing - opening;
+                                double percentChange = opening != 0
+                                    ? double.parse(((change / opening) * 100).toStringAsFixed(1))
+                                    : 100;
+
+                                // Low
+                                List<double> nonZeroValues = values.where((v) => v != 0).toList();
+                                double low = nonZeroValues.isNotEmpty
+                                    ? nonZeroValues.reduce((a, b) => a < b ? a : b)
+                                    : 0;
+
                                 widgets.add(
                                   GestureDetector(
                                     onTap: () {
@@ -1938,7 +2410,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                                   MainAxisAlignment.spaceEvenly,
                                               children: [
                                                 Text(
-                                                  _getSummaryLabels()['total']!,
+                                                  _getSummaryLabels()[_selectedSummaryMode == "Stock"? 'change' : 'total']!,
                                                   style: TextStyle(
                                                       fontSize: 12,
                                                       color: Colors.grey[150],
@@ -1946,9 +2418,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                                           FontWeight.w900),
                                                 ),
                                                 Text(
-                                                  _formatYAxisValue(sum, 1),
+                                                  _formatYAxisValue(_selectedSummaryMode == "Stock"? change: sum, 1) + (_selectedSummaryMode == "Stock"? " (${_formatYAxisValue(percentChange, 1)}%)" : ""),
                                                   style: TextStyle(
-                                                      fontSize: 15,
+                                                      fontSize: _selectedSummaryMode == "Stock"? 12: 15,
                                                       color: Colors.grey[400],
                                                       fontWeight:
                                                           FontWeight.w500),
@@ -1961,7 +2433,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                                   MainAxisAlignment.spaceEvenly,
                                               children: [
                                                 Text(
-                                                  _getSummaryLabels()['max']!,
+                                                  _getSummaryLabels()[_selectedSummaryMode == "Stock"? 'high' : 'max']!,
                                                   style: TextStyle(
                                                       fontSize: 11,
                                                       color: Colors.grey[150],
@@ -1969,9 +2441,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                                           FontWeight.w500),
                                                 ),
                                                 Text(
-                                                  _formatYAxisValue(max, 1),
+                                                  _selectedSummaryMode == "Stock"? max.toString() : _formatYAxisValue(max, 1),
                                                   style: TextStyle(
-                                                      fontSize: 13,
+                                                      fontSize: _selectedSummaryMode == "Stock"? 12: 13,
                                                       color: Colors.grey[400],
                                                       fontWeight:
                                                           FontWeight.w500),
@@ -1984,7 +2456,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                                   MainAxisAlignment.spaceEvenly,
                                               children: [
                                                 Text(
-                                                  _getSummaryLabels()['avg']!,
+                                                  _getSummaryLabels()[_selectedSummaryMode == "Stock"? 'low' : 'avg']!,
                                                   style: TextStyle(
                                                       fontSize: 11,
                                                       color: Colors.grey[150],
@@ -1992,9 +2464,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                                           FontWeight.w500),
                                                 ),
                                                 Text(
-                                                  _formatYAxisValue(avg, 1),
+                                                  _selectedSummaryMode == "Stock"? low.toString() : _formatYAxisValue(avg, 1),
                                                   style: TextStyle(
-                                                      fontSize: 13,
+                                                      fontSize: _selectedSummaryMode == "Stock"? 12: 13,
                                                       color: Colors.grey[400],
                                                       fontWeight:
                                                           FontWeight.w500),
@@ -2050,21 +2522,87 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   }
 }
 
-class CustomTransactionScreen extends StatefulWidget {
+
+/// GUI helpers for CustomTransactionsScreen and RecurringTransactionsScreen:
+
+/// For displaying the added custom transactions
+Widget buildTransactionHeader(List<String> columns, bool largeWidth) {
+  return Padding(
+    padding: const EdgeInsets.only(top: 20.0),
+    child: Row(
+      children: columns.map((col) {
+        return Container(
+          decoration: BoxDecoration(
+            color: Colors.black,
+            border: Border(
+              bottom: BorderSide(color: Colors.grey.shade300),
+              top: BorderSide(color: Colors.grey.shade300),
+            ),
+          ),
+          width: largeWidth? 120.0 : 100.0,
+          height: 50.0,
+          alignment: Alignment.centerRight,
+          padding:
+          EdgeInsets.only(left: 8.0, right: 10.0, bottom: 8.0, top: 8.0),
+          child: Text(
+            col,
+            style: TextStyle(
+                fontWeight: FontWeight.bold, color: Colors.grey.shade300),
+            textAlign: TextAlign.center,
+          ),
+        );
+      }).toList(),
+    ),
+  );
+}
+
+/// For displaying the added custom transactions
+Widget buildTransactionRows(List<String> columns, List<Map<String, dynamic>> transactions, bool largeWidth) {
+  return Column(
+    children: transactions.map((transaction) {
+      return Row(
+        children: columns.map((col) {
+          //print("col" + col.toString());
+          var label = transaction[col]?.toString();
+          if (col == "Value") {
+            label = "${getPrimaryCurrencySymbol()}. ${label!}";
+          } else if (col == "Timestamp") {
+            label = label!.replaceAll(",", "");
+          }
+          return Container(
+            width: largeWidth? 120.0 : 100.0,
+            height: 80.0,
+            alignment: largeWidth? Alignment.center : Alignment.centerRight,
+            padding: EdgeInsets.all(8.0),
+            child: Text(
+              label ?? '',
+              style: TextStyle(fontSize: 16, color: Colors.grey.shade300),
+              textAlign: TextAlign.center,
+            ),
+          );
+        }).toList(),
+      );
+    }).toList(),
+  );
+}
+
+
+
+class CustomTransactionsScreen extends StatefulWidget {
   final String chartName;
   final List<String> existingColumns;
-  const CustomTransactionScreen({
+  const CustomTransactionsScreen({
     super.key,
     required this.chartName,
     required this.existingColumns,
   });
 
   @override
-  _CustomTransactionScreenState createState() =>
-      _CustomTransactionScreenState();
+  _CustomTransactionsScreenState createState() =>
+      _CustomTransactionsScreenState();
 }
 
-class _CustomTransactionScreenState extends State<CustomTransactionScreen> {
+class _CustomTransactionsScreenState extends State<CustomTransactionsScreen> {
   List<Map<String, dynamic>> customTransactions = [];
 
   @override
@@ -2152,72 +2690,20 @@ class _CustomTransactionScreenState extends State<CustomTransactionScreen> {
     }
   }
 
-  /// For displaying the added custom transactions
-  Widget _buildTransactionHeader() {
-    return Padding(
-      padding: const EdgeInsets.only(top: 20.0),
-      child: Row(
-        children: widget.existingColumns.map((col) {
-          return Container(
-            decoration: BoxDecoration(
-              color: Colors.black,
-              border: Border(
-                bottom: BorderSide(color: Colors.grey.shade300),
-                top: BorderSide(color: Colors.grey.shade300),
-              ),
-            ),
-            width: 120.0,
-            height: 50.0,
-            alignment: Alignment.centerRight,
-            padding:
-                EdgeInsets.only(left: 8.0, right: 10.0, bottom: 8.0, top: 8.0),
-            child: Text(
-              col,
-              style: TextStyle(
-                  fontWeight: FontWeight.bold, color: Colors.grey.shade300),
-              textAlign: TextAlign.center,
-            ),
-          );
-        }).toList(),
-      ),
-    );
-  }
-
-  /// For displaying the added custom transactions
-  Widget _buildTransactionRows() {
-    return Column(
-      children: customTransactions.map((transaction) {
-        return Row(
-          children: widget.existingColumns.map((col) {
-            //print("col" + col.toString());
-            var label = transaction[col]?.toString();
-            if (col == "Value") {
-              label = "Rs. ${label!}";
-            } else if (col == "Timestamp") {
-              label = label!.replaceAll(",", "");
-            }
-            return Container(
-              width: 120.0,
-              height: 80.0,
-              alignment: Alignment.centerRight,
-              padding: EdgeInsets.all(8.0),
-              child: Text(
-                label ?? '',
-                style: TextStyle(fontSize: 16, color: Colors.grey.shade300),
-                textAlign: TextAlign.center,
-              ),
-            );
-          }).toList(),
-        );
-      }).toList(),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final double fixedColumnHeight = 80.0;
     final double fixedHeaderHeight = 50.0;
     final double deleteColumnWidth = 50.0;
+
+    List<Map<String, dynamic>> customTransactions = CustomTransactionStorage.load(widget.chartName);
+    List<Map<String, dynamic>> sortedByTimestampCustomTxns = List.from(customTransactions)
+      ..sort((a, b) {
+        final aTime = a['rawDate'] is DateTime ? a['rawDate'] : DateTime.fromMillisecondsSinceEpoch(0);
+        final bTime = b['rawDate'] is DateTime ? b['rawDate'] : DateTime.fromMillisecondsSinceEpoch(0);
+        return bTime.compareTo(aTime); // Descending
+      });
+
     return WillPopScope(
       onWillPop: () async {
         await CustomTransactionStorage.save(
@@ -2253,8 +2739,8 @@ class _CustomTransactionScreenState extends State<CustomTransactionScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              _buildTransactionHeader(),
-                              _buildTransactionRows(),
+                              buildTransactionHeader(widget.existingColumns, true),
+                              buildTransactionRows(widget.existingColumns, sortedByTimestampCustomTxns, true),
                             ],
                           ),
                         ),
@@ -2521,6 +3007,7 @@ class _AddCustomTransactionScreenState
                   ),
                 ),
               ),
+
             );
           },
         ),
@@ -2540,6 +3027,430 @@ class _AddCustomTransactionScreenState
         ),
       ),
     ),
+    );
+  }
+}
+
+class RecurringTransactionsScreen extends StatelessWidget {
+  final List<Map<String, dynamic>> recurringTxns;
+
+  const RecurringTransactionsScreen({super.key, required this.recurringTxns});
+
+  @override
+  Widget build(BuildContext context) {
+
+    List<Map<String, dynamic>> sortedByValueRecurringTxns = List.from(recurringTxns)
+      ..sort((a, b) {
+        final aValue = a['Value'] ?? 0;
+        final bValue = b['Value'] ?? 0;
+        return (bValue as num).compareTo(aValue as num); // descending
+      });
+
+    List<String> columns = ["Recurring", "Type", "Value", "Merchant"];
+    return Scaffold(
+      appBar: AppBar(title: const Text("Recurring Transactions", style: TextStyle(fontWeight: FontWeight.w200, fontSize: 22),)),
+
+
+
+
+
+
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          return SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+              child: Stack(
+                children: [
+                  Scrollbar(
+                    thickness: 1,
+
+                    thumbVisibility:
+                        true,
+                    trackVisibility:
+                        true,
+
+
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Column(
+          children: [
+          buildTransactionHeader(columns, false),
+          buildTransactionRows(columns, sortedByValueRecurringTxns, false)
+          ],
+        ),
+      ),
+
+    ),],),),);})
+
+
+
+
+    );
+  }
+}
+
+
+class SetMerchantCategoryScreen extends StatefulWidget {
+
+  final String merchantName;
+  const SetMerchantCategoryScreen({
+    super.key,
+    required this.merchantName,
+  });
+
+  @override
+  _SetMerchantCategoryScreenState createState() => _SetMerchantCategoryScreenState();
+}
+
+
+class _SetMerchantCategoryScreenState extends State<SetMerchantCategoryScreen> {
+  final box = GetStorage();
+  Map<String, String> customMerchantCategories = {};
+  String selectedMerchantCategory = "";
+
+  List<String> categories = allCategories + CustomCategoryStorage.load();
+
+  @override
+  void initState() {
+    super.initState();
+
+    // Get currency from storage or default to system locale
+    customMerchantCategories = CustomMerchantCategoryStorage.load();
+    if (!customMerchantCategories.containsKey(widget.merchantName.trim())) {
+      selectedMerchantCategory = "N/A";
+    } else {
+      selectedMerchantCategory = customMerchantCategories[widget.merchantName.trim()]!;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          "Category for ${widget.merchantName}",
+          style: TextStyle(
+            fontWeight: FontWeight.w200,
+            fontSize: 22,
+          ),
+        ),
+      ),
+      body: ListView.builder(
+        itemCount: categories.length,
+        itemBuilder: (context, index) {
+          final category = categories[index];
+          final isSelected = category == selectedMerchantCategory;
+
+          return ListTile(
+            title: category != "N/A"? Text("$category") : Text("$category (or Auto-Detected)"),
+            trailing: isSelected ? Icon(Icons.check, color: Colors.green) : null,
+            onTap: () {
+              setState(() {
+                selectedMerchantCategory = category;
+              });
+              customMerchantCategories[widget.merchantName.trim()] = selectedMerchantCategory;
+              CustomMerchantCategoryStorage.save(customMerchantCategories);
+              Navigator.pop(context, true); // Return after selection
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+
+
+
+/// GUI helpers for CustomCategoriesScreen:
+
+final List<String> allCategories = [
+  "N/A",
+  "Miscellaneous",
+  "Food & Dining",
+  "Travel",
+  "Bills & Utilities",
+  "Shopping & Groceries",
+  "Leisure & Entertainment",
+  "Medical",
+  "Personal Care",
+  "Investments",
+  "Insurance",
+  "Education",
+  "Rent",
+  "Taxes",
+  "Salary",
+  "Sales",
+  "Coupons",
+  "Donations"
+];
+
+/// For displaying the added custom categories
+Widget buildCategoryRows(List<String> columns, List<String> categories) {
+  return Column(
+    children: categories.map((category) {
+      var label = category?.toString();
+      return Row(
+        children: [
+          Container(
+            width: 350.0,
+            height: 80.0,
+            alignment: Alignment.centerLeft,
+            padding: EdgeInsets.all(24.0),
+            child: Text(
+              label ?? '',
+              style: TextStyle(fontSize: 16, color: Colors.grey.shade300),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ],
+      );
+    }).toList(),
+  );
+}
+
+
+class CustomCategoriesScreen extends StatefulWidget {
+  final String chartName;
+  final List<String> existingColumns;
+  const CustomCategoriesScreen({
+    super.key,
+    required this.chartName,
+    required this.existingColumns,
+  });
+
+  @override
+  _CustomCategoriesScreenState createState() =>
+      _CustomCategoriesScreenState();
+}
+
+class _CustomCategoriesScreenState extends State<CustomCategoriesScreen> {
+  List<String> customCategories = [];
+
+  @override
+  void initState() {
+    super.initState();
+    customCategories = CustomCategoryStorage.load();
+  }
+
+  void _handleDeleteCategory(int index) {
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: Text("Confirm Delete"),
+          content: Text("Are you sure you want to delete this category?"),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+              },
+              child: Text("Cancel"),
+            ),
+            TextButton(
+              onPressed: () async {
+                Navigator.pop(context);
+                setState(() {
+                  customCategories.removeAt(index);
+                });
+                await CustomCategoryStorage.save(customCategories);
+                //print("Saved1: ${CustomTransactionStorage.load(widget.chartName)}");
+              },
+              child: Text("Delete"),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _handleDeleteAllCategories() async {
+    bool confirm = await showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: Text("Confirm Delete All"),
+          content:
+          Text("Are you sure you want to delete all custom categories?"),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text("Cancel"),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text("Delete All"),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirm == true) {
+      setState(() {
+        customCategories.clear();
+      });
+      await CustomCategoryStorage.save(customCategories);
+    }
+  }
+
+  void _handleAddCategory() async {
+    TextEditingController nameController = TextEditingController(text: "");
+    String? categoryName = await showDialog<String>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: Text("Add Category"),
+          content: TextField(
+            controller: nameController,
+            decoration: InputDecoration(labelText: "Enter a name"),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(null),
+              child: Text("Cancel"),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).pop(nameController.text);
+              },
+              child: Text("Add"),
+            ),
+          ],
+        );
+      },
+    );
+    if (categoryName != null && categoryName.isNotEmpty) {
+      // Make sure categoryName doesnt already exist
+      if (allCategories.contains(categoryName) || customCategories.contains(categoryName)) {
+        return;
+      }
+      setState(() {
+        customCategories.add(categoryName);
+      });
+      await CustomCategoryStorage.save(customCategories);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final double fixedColumnHeight = 80.0;
+    final double deleteColumnWidth = 50.0;
+
+    List<String> customCategories = CustomCategoryStorage.load();
+
+    return WillPopScope(
+      onWillPop: () async {
+        await CustomCategoryStorage.save(customCategories);
+        Navigator.pop(context, true);
+        return true;
+      },
+      child: Scaffold(
+        appBar: AppBar(
+            title: Text(
+              "Custom Categories",
+              style: TextStyle(fontWeight: FontWeight.w200, fontSize: 22),
+            )),
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            return SingleChildScrollView(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                child: Stack(
+                  children: [
+                    Scrollbar(
+                      thickness: 1,
+
+                      thumbVisibility:
+                      true,
+                      trackVisibility:
+                      true,
+
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Padding(
+                          padding: EdgeInsets.only(right: deleteColumnWidth),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              buildCategoryRows(widget.existingColumns, customCategories),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: 0,
+                      bottom: 0,
+                      right: 0,
+                      width: deleteColumnWidth,
+                      child: Column(
+                        children: [
+                          Expanded(
+                            child: ListView.builder(
+                              itemCount: customCategories.length,
+                              itemBuilder: (context, index) {
+                                return Container(
+                                  width: deleteColumnWidth,
+                                  height: fixedColumnHeight,
+                                  alignment: Alignment.center,
+                                  padding: EdgeInsets.all(8.0),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black,
+                                  ),
+                                  child: IconButton(
+                                    icon: Icon(Icons.delete),
+                                    onPressed: () => _handleDeleteCategory(index),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        bottomNavigationBar: Padding(
+          padding: const EdgeInsets.all(8.0),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: _handleDeleteAllCategories,
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.blue,
+                      backgroundColor: Colors.transparent,
+                    ),
+                    child: Text("Delete All"),
+                  ),
+                ],
+              ),
+              SizedBox(height: 8),
+              ElevatedButton(
+                onPressed: _handleAddCategory,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.grey[400],
+                  foregroundColor: Colors.grey[800],
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  textStyle: TextStyle(fontSize: 20),
+                  minimumSize: Size(double.infinity, 50),
+                ),
+                child: Text("Add"),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

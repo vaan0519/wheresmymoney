@@ -52,6 +52,11 @@ dependencies:
 
   google_mobile_ads: ^5.3.1
 
+  # For links in How-To page
+  url_launcher: ^6.2.5
+
+  # For app lock
+  local_auth: ^2.1.6
 
 dev_dependencies:
 
@@ -68,7 +73,7 @@ dev_dependencies:
   flutter_lints: ^5.0.0
 
 flutter_launcher_icons:
-  image_path: "assets/icon2.png" # Path to your icon image
+  image_path: "assets/icon1.png" # Path to your icon image
   android: true
   ios: true
   #android_adaptive_icon_foreground: "assets/icon2.png" # Path to your icon image
