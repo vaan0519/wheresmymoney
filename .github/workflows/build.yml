@@ -1,11 +1,11 @@
 name: Build
 
-# Runs only when asked, to save the Actions budget:
-# by hand (Actions → Build → Run workflow), or by pushing a tag named apk-… (e.g. apk-2.0.0-1).
+# Runs only when asked, to save the Actions budget: by hand (Actions → Build → Run workflow),
+# or by pushing to a branch named build/… (e.g. `git push origin HEAD:build/android`).
 on:
   workflow_dispatch:
   push:
-    tags: ['apk-*']
+    branches: ['build/**']
 
 permissions:
   contents: write
