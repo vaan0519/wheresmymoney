@@ -13,7 +13,7 @@ dependencies:
 
   cupertino_icons: ^1.0.8      # iOS-style icons
 
-  permission_handler: ^11.0.1
+  permission_handler: ^13.0.2
 
   file_picker: ^13.3.3
   intl: ^0.20.2
@@ -28,7 +28,7 @@ dependencies:
   flutter_local_notifications: ^19.0.0
   flutter_background_service: ^5.1.0
 
-  google_mobile_ads: ^5.3.1
+  google_mobile_ads: ^9.2.0
 
   # For links in How-To page and opening API key pages
   url_launcher: ^6.2.5
