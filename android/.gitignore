@@ -11,3 +11,6 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+# Test signing key for CI builds is committed on purpose (not the Play Store key)
+!app/wmm-test.jks

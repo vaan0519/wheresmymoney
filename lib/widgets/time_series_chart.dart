@@ -1,13 +1,17 @@
+import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:fl_chart/fl_chart.dart'; // For TimeSeriesChart
-import 'package:intl/intl.dart'; // For parsing date (DateFormat)
-import 'package:get_storage/get_storage.dart'; // For saving custom transactions for a chart and other data (GetStorage)
-import 'dart:convert'; // For encoding/decoding saved data to/from json (jsonDecode)
+import 'package:intl/intl.dart';
 
-import '../interstitial_ad_manager.dart'; // For ads (InterstitialAdManager)
-import 'package:google_mobile_ads/google_mobile_ads.dart'; // For ads (MobileAds)
+import '../currency_helper.dart';
+import '../data/categories.dart';
+import '../data/stores.dart';
+import '../theme.dart';
+import '../ui/ios.dart';
 
-import 'package:wheresmymoney/currency_helper.dart'; // For getPrimaryCurrencySymbol
+// Storage helpers used to live in this file; other files still import them from here.
+export '../data/stores.dart';
+export '../data/categories.dart' show allCategories;
 
 // ---------- Helper classes start ------------
 
@@ -50,92 +54,7 @@ class _PeakDot {
   });
 }
 
-/// Helper class for saving and fetching transactions for a given chart name
-class CustomTransactionStorage {
-  static final box = GetStorage();
 
-  static List<Map<String, dynamic>> load(String chartName) {
-    final stored = box.read(chartName);
-    if (stored != null) {
-      if (stored is String) {
-        final List<dynamic> list = jsonDecode(stored);
-        return list.map((e) {
-          final map = Map<String, dynamic>.from(e);
-          if (map.containsKey('rawDate') && map['rawDate'] is String) {
-            map['rawDate'] = DateTime.parse(map['rawDate']);
-          }
-          return map;
-        }).toList();
-      } else if (stored is List) {
-        return stored.map((e) {
-          final map = Map<String, dynamic>.from(e);
-          if (map.containsKey('rawDate') && map['rawDate'] is String) {
-            map['rawDate'] = DateTime.parse(map['rawDate']);
-          }
-          return map;
-        }).toList();
-      }
-    }
-    return [];
-  }
-
-  static Future<void> save(
-      String chartName, List<Map<String, dynamic>> transactions) async {
-    final jsonString = jsonEncode(transactions, toEncodable: (object) {
-      if (object is DateTime) return object.toIso8601String();
-      return object;
-    });
-    await box.write(chartName, jsonString);
-    //print("Saving: $jsonString");
-  }
-}
-
-
-/// Helper class for saving and fetching a Map<String, String>
-class CustomMerchantCategoryStorage {
-  static final box = GetStorage();
-
-  static Map<String, String> load() {
-    final stored = box.read('customMerchantCategories');
-    if (stored != null) {
-      if (stored is String) {
-        final Map<String, dynamic> map = jsonDecode(stored);
-        return map.map((key, value) => MapEntry(key, value.toString()));
-      } else if (stored is Map) {
-        return Map<String, String>.from(stored.map((key, value) => MapEntry(key, value.toString())));
-      }
-    }
-    return {};
-  }
-
-  static Future<void> save(Map<String, String> data) async {
-    final jsonString = jsonEncode(data);
-    await box.write('customMerchantCategories', jsonString);
-  }
-}
-
-/// Helper class for saving and fetching a List<String>
-class CustomCategoryStorage {
-  static final box = GetStorage();
-
-  static List<String> load() {
-    final stored = box.read('customCategories');
-    if (stored != null) {
-      if (stored is String) {
-        final List<dynamic> list = jsonDecode(stored);
-        return list.map((e) => e.toString()).toList();
-      } else if (stored is List) {
-        return List<String>.from(stored.map((e) => e.toString()));
-      }
-    }
-    return [];
-  }
-
-  static Future<void> save(List<String> data) async {
-    final jsonString = jsonEncode(data);
-    await box.write('customCategories', jsonString);
-  }
-}
 
 
 /// Helper class to encapsulate aggregation parameters for chart data (_getAggregationParams).
@@ -330,16 +249,17 @@ List<Widget> _buildOverlayLabels({
         width: labelWidth,
         height: labelHeight,
         decoration: BoxDecoration(
-          color: Colors.grey[900],
+          color: T.card,
           border: Border.all(color: getColorForType(dot.series)),
           borderRadius: BorderRadius.circular(8.0),
         ),
         child: Center(
           child: Text(
-            "${getPrimaryCurrencySymbol()}. ${formatYAxisValue(dot.value, 1)}",
+            "${getPrimaryCurrencySymbol()}${formatYAxisValue(dot.value, 1)}",
             style: TextStyle(
               color: getColorForType(dot.series),
               fontSize: 11,
+              fontWeight: FontWeight.w600,
             ),
           ),
         ),
@@ -349,6 +269,7 @@ List<Widget> _buildOverlayLabels({
   return overlayLabels;
 }
 
+
 // ---------- Helper functions end ------------
 
 
@@ -357,9 +278,12 @@ class TimeSeriesChart extends StatefulWidget {
   final String chartName;
   final String summaryMode;
 
-  const TimeSeriesChart({super.key, required this.data, required this.chartName, required this.summaryMode});
+  /// Called after the user changes custom transactions or categories in the chart.
+  final VoidCallback? onChanged;
+
+  const TimeSeriesChart({super.key, required this.data, required this.chartName, required this.summaryMode, this.onChanged});
   @override
-  _TimeSeriesChartState createState() => _TimeSeriesChartState();
+  State<TimeSeriesChart> createState() => _TimeSeriesChartState();
 }
 
 class _TimeSeriesChartState extends State<TimeSeriesChart> {
@@ -405,6 +329,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   final ScrollController _scrollController = ScrollController();
 
+  // Number of custom transactions (cached: reading storage on every frame was slow).
+  int _customCount = 0;
+
   @override
   void dispose() {
     _scrollController.dispose();
@@ -417,9 +344,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
     _selectedSummaryMode = widget.summaryMode;
 
-    MobileAds.instance.initialize(); // Initialize adaptive banner ads
-    AdManager.loadRewardedInterstitialAd(); // Initialize rewarded interstitial ads
-
+    // Ads are initialised once in main() (not on every chart load).
 
     //print("Chart Name: ${widget.chartName}");
     _dates = widget.data['dates'] != null && widget.data['dates']!.isNotEmpty
@@ -441,6 +366,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     });
     List<Map<String, dynamic>> customTx =
     CustomTransactionStorage.load(widget.chartName);
+    _customCount = customTx.length;
     //print("Loaded custom transactions for ${widget.chart_name}: $customTx");
     if ((_dates.isEmpty || _values.isEmpty || _types.isEmpty) &&
         customTx.isEmpty) {
@@ -478,23 +404,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   }
 
   // For line chart view, and common bottom section containing Types.
-  Color _getColorForType(String type) {
-    if (type.toLowerCase() == "debit") {
-      return Colors.red.shade300;
-    }
-    if (type.toLowerCase() == "credit") {
-      return Colors.green.shade300;
-    }
-    final int hash = type.hashCode;
-    final int r = (hash & 0xFF0000) >> 16;
-    final int g = (hash & 0x00FF00) >> 8;
-    final int b = hash & 0x0000FF;
-    const int minBrightness = 200;
-    final int adjustedR = (r + minBrightness) % 256;
-    final int adjustedG = (g + minBrightness) % 256;
-    final int adjustedB = (b + minBrightness) % 256;
-    return Color.fromARGB(255, adjustedR, adjustedG, adjustedB);
-  }
+  Color _getColorForType(String type) => T.forType(type);
 
   // For both list view and line chart view
   String _formatYAxisValue(double value, int decimalPoints) {
@@ -627,6 +537,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     }
     List<Map<String, dynamic>> customTx =
         CustomTransactionStorage.load(widget.chartName);
+    _customCount = customTx.length;
     for (var tx in customTx) {
       for (var key in extraKeys) {
         if (!tx.containsKey(key) || tx[key] == "") {
@@ -823,7 +734,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           if (avgGap.round() == 1) {
             recurrenceLabel = "Daily";
           } else if ([6, 7, 8].contains(avgGap.round())) {
-            recurrenceLabel = "Every " + DateFormat.E().format(recurringDates[0]); // e.g., Monday
+            recurrenceLabel = "Every ${DateFormat.E().format(recurringDates[0])}"; // e.g., Monday
           } else if (avgGap >= 25 && avgGap <= 35) {
             int day = recurringDates[0].day;
             if (day <= 7) {
@@ -831,11 +742,11 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             } else if (day >= 25) {
               recurrenceLabel = "Month-End";
             } else {
-              recurrenceLabel = "${day}${_getDaySuffix(day)} of month";
+              recurrenceLabel = "$day${_getDaySuffix(day)} of month";
             }
           } else if (avgGap >= 320 && avgGap <= 380) {
             // Approx. 1 year recurrence
-            recurrenceLabel = "Yearly " + DateFormat.MMM().format(recurringDates[0]); // "Jan", "Feb", etc.
+            recurrenceLabel = "Yearly ${DateFormat.MMM().format(recurringDates[0])}"; // "Jan", "Feb", etc.
           }
         }
 
@@ -859,43 +770,11 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       List<String> merchants = (data['Merchant'] as List).map((e) => e.toString()).toList();
       List<String> categories = (data['Category'] as List).map((e) => e.toString()).toList();
 
-      final Map<String, List<String>> categoryPatterns = {
-        'Insurance':                ['policy'],
-        'Education':                ['iikigai', 'education'],
-        'Investments':              ['zerodha', 'icicidirect', 'groww'],
-        'Personal Care':            ['salon', 'saloon', 'mens', 'womens', 'spa', 'hair', 'body', 'yoga', 'meditation'],
-        'Medical':                  ['apollo', 'ramdev', 'medical', 'pharm', 'hospital', 'clinic', 'columbia phoen', 'care', 'dalvkot'],
-        'Food & Dining':            ['adyar ananda','anand sweets','art of delight','bake','bar','beverage','bier','bistro','bundl','cafe','cake','cassoi','chaat','kapers','chaayo','chai','chocolate','chulha','coffee','cookie','coquet','corner house','corridor seven','costa','desserts','dilli','district','dining','dine','dominos','eat','empire','fast food','fastfood','feast','food','theobrama','halidrams','hard rock','hoysala village','hunger','ice cream','apsara','icecream','ideals','kaapi','katta','kfc','laddoo','liquor','mitti','momo','mooch marod','mtr','nagarjuna','naived','paper and pie','pitcher','popeyes','rameshwaram','ras kunj','restaurant','sling','smokey','smoor','sodexo','spirit','subway','sweets','swiggy','taco bell','tea','toscano','treat','truffles','udupi','wine','woodys','zomato','muffin','pastry','pizza','burger','mcdonalds','dosa'],
-        'Leisure & Entertainment':  ['bigtree','bookmyshow','sonyliv','netflix','primevideo','hotstar'],
-        'Shopping & Groceries':     ['basket','bazar','bazaar','designs','myntra','dream baby','enterprise','fancy','flipkart','fresh','mart','garment','geddit','grofers','hamelys','licious','life style','lifestyle','loyal world','market','nexus','pantaloons','retail','westside','zepto','zudio','aditya birla fa','blinkit','bata','amazon'],
-        'Bills & Utilities':        ['act broadband','broadband','internet','fuel','urban company','urbanclap','billdesktez','bpcl','google','payu','rzpx','india clearing','indiaclearing','infibeam','amazon pay','blue dart','bluedart','razorpay'],
-        'Travel':                   ['travel','airbnb','metro','bangalore inter','tours','beach','hotel','bus','magic bus','make my trip','trip','makemytrip','mmt','ola','uber','parking zoomcar','bmtc','resort','villa','hostel','stay','booking'],
-      };
-
       for (int i = 0; i < _values.length; i++) {
         if (categories[i] == "N/A") {
-          final m = merchants[i].toLowerCase();
-          String bestCat = '';
-          int bestLen = 0;
-
-          // find the category whose any pattern shares the longest prefix with m
-          categoryPatterns.forEach((cat, patterns) {
-            for (var pat in patterns) {
-              final p = pat.toLowerCase();
-              var len = 0;
-              while (len < m.length && len < p.length && m[len] == p[len]) {
-                len++;
-              }
-              if (len > bestLen) {
-                bestLen = len;
-                bestCat = cat;
-              }
-            }
-          });
-
-          // only assign if we have at least 4 matching prefix chars
-          if (bestLen >= 4) {
-            newData['Category']![i] = bestCat;
+          final cat = autoDetectCategory(merchants[i]);
+          if (cat != null) {
+            newData['Category']![i] = cat;
           }
         }
       }
@@ -1151,6 +1030,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       setState(() {
         _updateDisplayData();
       });
+      widget.onChanged?.call();
     }
   }
 
@@ -1217,6 +1097,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         setState(() {
           _updateDisplayData();
         });
+        widget.onChanged?.call();
       }
     } else if (value == "Set Chart Mode : 'Transaction'") {
       //print("Selected: $value");
@@ -1285,6 +1166,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         setState(() {
           _updateDisplayData();
         });
+        widget.onChanged?.call();
       }
     }
   }
@@ -1307,1299 +1189,687 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   // ---------- UI handlers end ------------
 
+  // ---------- build ------------
+
+  String _chartTitle() {
+    String chartTitle = '';
+    Map<String, DateTime?> firstVisibleDates = {};
+    for (String type in _displayDatesByType.keys) {
+      firstVisibleDates[type] = _displayDatesByType[type]!.isNotEmpty ? _displayDatesByType[type]!.first : null;
+    }
+    DateTime? firstVisibleDate = firstVisibleDates.values.firstWhere((date) => date != null, orElse: () => null);
+    if (firstVisibleDate == null) return chartTitle;
+    DateTime currentDate = _dates[_currentIndex];
+    DateTime today = DateTime.now();
+    bool includePrefix = false;
+    String prefix = "";
+    switch (_selectedPeriod) {
+      case '1D':
+        {
+          DateTime periodStart = DateTime(currentDate.year, currentDate.month, currentDate.day);
+          DateTime periodEnd = periodStart.add(Duration(days: 1));
+          if (today.isAfter(periodStart.subtract(Duration(microseconds: 1))) && today.isBefore(periodEnd)) {
+            includePrefix = true;
+            prefix = "Today, ";
+          }
+          String baseTitle = DateFormat('d MMM yyyy').format(firstVisibleDate);
+          chartTitle = includePrefix ? prefix + baseTitle : baseTitle;
+        }
+        break;
+      case '7D':
+        {
+          int daysToMonday = currentDate.weekday - DateTime.monday;
+          DateTime periodStart = DateTime(currentDate.year, currentDate.month, currentDate.day - daysToMonday);
+          DateTime periodEnd = periodStart.add(Duration(days: 7));
+          if (today.isAfter(periodStart.subtract(Duration(microseconds: 1))) && today.isBefore(periodEnd)) {
+            includePrefix = true;
+            prefix = "This Week of ";
+          }
+          String baseTitle = DateFormat('d MMM yyyy').format(firstVisibleDate);
+          chartTitle = includePrefix ? prefix + baseTitle : "Week of $baseTitle";
+        }
+        break;
+      case '1M':
+        {
+          DateTime periodStart = DateTime(currentDate.year, currentDate.month, 1);
+          DateTime periodEnd = currentDate.month < 12
+              ? DateTime(currentDate.year, currentDate.month + 1, 1)
+              : DateTime(currentDate.year + 1, 1, 1);
+          if (today.isAfter(periodStart.subtract(Duration(microseconds: 1))) && today.isBefore(periodEnd)) {
+            includePrefix = true;
+            prefix = "This Month of ";
+          }
+          String baseTitle = DateFormat('MMM yyyy').format(firstVisibleDate);
+          chartTitle = includePrefix ? prefix + baseTitle : "Month of $baseTitle";
+        }
+        break;
+      case '1Y':
+        {
+          DateTime periodStart = DateTime(currentDate.year, 1, 1);
+          DateTime periodEnd = DateTime(currentDate.year + 1, 1, 1);
+          if (today.isAfter(periodStart.subtract(Duration(microseconds: 1))) && today.isBefore(periodEnd)) {
+            includePrefix = true;
+            prefix = "This Year ";
+          }
+          String baseTitle = DateFormat('yyyy').format(firstVisibleDate);
+          chartTitle = includePrefix ? prefix + baseTitle : "Year $baseTitle";
+        }
+        break;
+      case '5Y':
+        {
+          final startYear = DateFormat('yyyy').format(firstVisibleDate);
+          final endYear = DateFormat('yyyy').format(firstVisibleDate.add(Duration(days: 5 * 365)));
+          chartTitle = 'Years $startYear-$endYear';
+        }
+        break;
+      default:
+        break;
+    }
+    return chartTitle;
+  }
+
+  Future<void> _openEditMenu() async {
+    final modeAction = _selectedSummaryMode == "Transaction"
+        ? const SheetAction("Set Chart Mode : 'Stock'", "Set Chart Mode : 'Stock'", icon: CupertinoIcons.graph_square)
+        : const SheetAction("Set Chart Mode : 'Transaction'", "Set Chart Mode : 'Transaction'",
+            icon: CupertinoIcons.arrow_right_arrow_left_square);
+    final v = await showIosActionSheet<String>(
+      context,
+      title: widget.chartName,
+      message: _selectedSummaryMode == "Stock" ? 'Stock mode: each point is a closing price.' : 'Transaction mode: amounts are added up per period.',
+      actions: [
+        const SheetAction('Add / Remove Transactions', 'Add / Remove Transactions', icon: CupertinoIcons.plus_slash_minus),
+        const SheetAction('Add / Remove Categories', 'Add / Remove Categories', icon: CupertinoIcons.tag),
+        const SheetAction('See Recurring Transactions', 'See Recurring Transactions', icon: CupertinoIcons.repeat),
+        modeAction,
+      ],
+    );
+    if (v != null) await _handleEditChartMenuSelection(v);
+  }
+
+  Widget _lineChart(double yAxisMaxValue) {
+    final allDates = _displayDatesByType.values.expand((dates) => dates).toList();
+    final axisStyle = TextStyle(fontSize: 11, color: T.label2);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        double chartWidth = constraints.maxWidth;
+        double chartHeight = constraints.maxHeight;
+        List<Widget> overlayLabels = _buildOverlayLabels(
+          displayDatesByType: _displayDatesByType,
+          displayValuesByType: _displayValuesByType,
+          selectedTypes: _selectedTypes,
+          chartWidth: chartWidth,
+          chartHeight: chartHeight,
+          yAxisMaxValue: yAxisMaxValue,
+          formatYAxisValue: _formatYAxisValue,
+          getColorForType: _getColorForType,
+        );
+        return Stack(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: LineChart(
+                    LineChartData(
+                      extraLinesData: ExtraLinesData(
+                        verticalLines: _touchX != null
+                            ? [VerticalLine(x: _touchX!, color: T.label3.withValues(alpha: 0.5), strokeWidth: 1.5)]
+                            : [],
+                      ),
+                      gridData: FlGridData(
+                        show: true,
+                        getDrawingHorizontalLine: (value) =>
+                            FlLine(color: T.separator.withValues(alpha: 0.7), strokeWidth: 0.5, dashArray: [4, 4]),
+                        drawVerticalLine: false,
+                      ),
+                      backgroundColor: Colors.transparent,
+                      borderData: FlBorderData(
+                        show: true,
+                        border: Border(bottom: BorderSide(color: T.separator, width: 1.0)),
+                      ),
+                      titlesData: FlTitlesData(
+                        leftTitles: AxisTitles(
+                          sideTitles: SideTitles(
+                            showTitles: true,
+                            reservedSize: 44,
+                            getTitlesWidget: (value, meta) {
+                              if (value == yAxisMaxValue || value == 0 || value == meta.min) {
+                                return Container();
+                              }
+                              return Padding(
+                                padding: const EdgeInsets.all(8.0),
+                                child: Text(_formatYAxisValue(value, 0), style: axisStyle),
+                              );
+                            },
+                          ),
+                        ),
+                        bottomTitles: AxisTitles(
+                          sideTitles: SideTitles(
+                            maxIncluded: _selectedPeriod != '5Y',
+                            showTitles: true,
+                            reservedSize: 22,
+                            interval: _getIntervalForPeriod(_selectedPeriod),
+                            getTitlesWidget: (value, meta) {
+                              final index = value.toInt();
+                              if (index >= 0 && index < allDates.length) {
+                                final date = allDates[index];
+                                final String label;
+                                switch (_selectedPeriod) {
+                                  case '1D':
+                                    label = DateFormat('HH:mm').format(date);
+                                  case '7D':
+                                    label = DateFormat('EEE').format(date);
+                                  case '1M':
+                                    label =
+                                        '${date.day}${(date.day % 100 >= 11 && date.day % 100 <= 13) ? 'th' : (date.day % 10 == 1 ? 'st' : date.day % 10 == 2 ? 'nd' : date.day % 10 == 3 ? 'rd' : 'th')}';
+                                  case '1Y':
+                                    label = DateFormat('MMM').format(date);
+                                  case '5Y':
+                                    label = DateFormat('MMM yyyy').format(date);
+                                  default:
+                                    return Container();
+                                }
+                                return Padding(padding: const EdgeInsets.only(top: 4), child: Text(label, style: axisStyle));
+                              }
+                              return Container();
+                            },
+                          ),
+                        ),
+                        rightTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                        topTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                      ),
+                      clipData: FlClipData(left: false, top: true, right: true, bottom: true),
+                      lineBarsData: _displayDatesByType.entries.where((entry) => _selectedTypes.contains(entry.key)).map((entry) {
+                        String type = entry.key;
+                        List<DateTime> dates = entry.value;
+                        List<double> values = _displayValuesByType[type]!;
+                        List<FlSpot> spots = List.generate(dates.length, (index) => FlSpot(index.toDouble(), values[index]));
+                        if (spots.every((s) => s.y == 0)) {
+                          spots.clear();
+                        } else {
+                          while (spots.length > 1 && spots.first.y == 0 && spots[1].y == 0) {
+                            spots.removeAt(0);
+                          }
+                          while (spots.length > 1 && spots.last.y == 0 && spots[spots.length - 2].y == 0) {
+                            spots.removeLast();
+                          }
+                        }
+                        final c = _getColorForType(type);
+                        return LineChartBarData(
+                          spots: spots,
+                          isCurved: true,
+                          preventCurveOverShooting: true,
+                          color: c,
+                          barWidth: 2.5,
+                          isStrokeCapRound: true,
+                          dotData: FlDotData(
+                            show: true,
+                            getDotPainter: (FlSpot spot, double percent, LineChartBarData barData, int index) {
+                              if (spot.y == 0) {
+                                return FlDotCirclePainter(radius: 0, color: Colors.transparent, strokeWidth: 0);
+                              }
+                              return FlDotCirclePainter(radius: 3.5, color: c, strokeWidth: 1.5, strokeColor: T.card);
+                            },
+                          ),
+                          belowBarData: BarAreaData(
+                            show: true,
+                            gradient: LinearGradient(
+                              colors: [c.withValues(alpha: 0.0), c.withValues(alpha: 0.28)],
+                              begin: Alignment.bottomCenter,
+                              end: Alignment.topCenter,
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                      maxY: yAxisMaxValue,
+                      lineTouchData: LineTouchData(
+                        touchCallback: (FlTouchEvent event, LineTouchResponse? response) {
+                          final double? x = (!event.isInterestedForInteractions ||
+                                  response == null ||
+                                  response.lineBarSpots == null ||
+                                  response.lineBarSpots!.isEmpty)
+                              ? null
+                              : response.lineBarSpots![0].x;
+                          if (x != _touchX) {
+                            if (x != null) haptic();
+                            setState(() => _touchX = x);
+                          }
+                        },
+                        getTouchedSpotIndicator: (LineChartBarData barData, List<int> spotIndexes) {
+                          return spotIndexes.map((int index) {
+                            return TouchedSpotIndicatorData(
+                              FlLine(color: Colors.transparent, strokeWidth: 2),
+                              FlDotData(
+                                show: true,
+                                getDotPainter: (FlSpot spot, double percent, LineChartBarData barData, int index) {
+                                  return FlDotCirclePainter(
+                                      radius: 6, color: barData.color ?? T.tint, strokeWidth: 2.5, strokeColor: T.card);
+                                },
+                              ),
+                            );
+                          }).toList();
+                        },
+                        touchTooltipData: LineTouchTooltipData(
+                          tooltipRoundedRadius: 12.0,
+                          showOnTopOfTheChartBoxArea: true,
+                          fitInsideHorizontally: true,
+                          fitInsideVertically: true,
+                          tooltipPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          getTooltipColor: (touchedSpot) => T.card,
+                          tooltipBorder: BorderSide(color: T.separator, width: 1),
+                          getTooltipItems: (List<LineBarSpot> touchedSpots) {
+                            if (touchedSpots.isEmpty) {
+                              return [];
+                            }
+                            final filteredTypes = _displayDatesByType.entries
+                                .where((entry) => _selectedTypes.contains(entry.key))
+                                .map((entry) => entry.key)
+                                .toList();
+                            return touchedSpots
+                                .map((barSpot) {
+                                  final int barIndex = barSpot.barIndex;
+                                  if (barIndex < 0 || barIndex >= filteredTypes.length) {
+                                    return null;
+                                  }
+                                  final String type = filteredTypes[barIndex];
+                                  final int dataIndex = barSpot.x.toInt();
+                                  if (dataIndex < 0 || dataIndex >= _displayDatesByType[type]!.length) {
+                                    return null;
+                                  }
+                                  final DateTime timestamp = _displayDatesByType[type]![dataIndex];
+                                  final double value = _displayValuesByType[type]![dataIndex];
+                                  return LineTooltipItem(
+                                    '${_formatTooltipTimestamp(timestamp)}: ${_selectedSummaryMode != "Stock" ? _formatYAxisValue(value, 1) : value}',
+                                    TextStyle(color: _getColorForType(type), fontSize: 14, fontWeight: FontWeight.w700),
+                                  );
+                                })
+                                .whereType<LineTooltipItem>()
+                                .toList();
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 15),
+              ],
+            ),
+            ...overlayLabels,
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _listView() {
+    final csvRows = _prepareCsvData();
+    if (csvRows.isEmpty) {
+      return Center(child: Text('No transactions in this period', style: TS.subhead.copyWith(color: T.label2)));
+    }
+    final headers = _getOrderedColumns(csvRows.first).where((header) => header != 'rawDate').toList();
+    double widthOf(String h) => ['timestamp', 'type', 'value'].contains(h.toLowerCase()) ? 120 : 170;
+    final headStyle = TextStyle(fontWeight: FontWeight.w600, color: T.label2, fontSize: 13, letterSpacing: 0.2);
+    final cellStyle = TextStyle(color: T.label, fontSize: 15);
+    final rows = csvRows.where((row) => _selectedTypes.contains(row['Type'])).toList();
+    return Scrollbar(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              margin: const EdgeInsets.only(top: 6, left: 8, right: 8),
+              padding: const EdgeInsets.symmetric(vertical: 10.0, horizontal: 0),
+              decoration: BoxDecoration(color: T.card2, borderRadius: BorderRadius.circular(10)),
+              child: Row(
+                children: headers
+                    .map((header) => Container(
+                          width: widthOf(header),
+                          padding: const EdgeInsets.symmetric(horizontal: 8.0),
+                          child: Text(header.toUpperCase(), style: headStyle, textAlign: TextAlign.center),
+                        ))
+                    .toList(),
+              ),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.vertical,
+                physics: const BouncingScrollPhysics(),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var r = 0; r < rows.length; r++)
+                      Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 8),
+                        padding: const EdgeInsets.symmetric(vertical: 10.0),
+                        decoration: BoxDecoration(
+                          border: Border(bottom: BorderSide(color: T.separator.withValues(alpha: 0.6), width: 0.5)),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: headers.map((header) {
+                            final row = rows[r];
+                            if (header == "Timestamp") {
+                              final linked = _selectedPeriod != '1D';
+                              return InkWell(
+                                onTap: () => _handleTimestampTap(row['rawDate']),
+                                child: Container(
+                                  width: widthOf(header),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8.0),
+                                  child: Text(
+                                    row[header].toString(),
+                                    style: cellStyle.copyWith(
+                                      color: linked ? T.tint : T.label2,
+                                      fontWeight: linked ? FontWeight.w600 : FontWeight.w400,
+                                    ),
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                              );
+                            } else if (header == "Category") {
+                              final parts = row[header].toString().split(',\n');
+                              final merchantParts = row['Merchant'].toString().split(',\n');
+                              final linked = _selectedPeriod == '1D';
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  for (int i = 0; i < parts.length; i++)
+                                    InkWell(
+                                      onTap: () {
+                                        _handleCategoryTap(merchantParts[i < merchantParts.length ? i : merchantParts.length - 1].trim());
+                                      },
+                                      child: Container(
+                                        width: widthOf(header),
+                                        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 1),
+                                        child: Text(
+                                          parts[i].trim() + (i != parts.length - 1 ? ',' : ''),
+                                          style: cellStyle.copyWith(
+                                            color: linked ? T.tint : T.label2,
+                                            fontWeight: linked ? FontWeight.w600 : FontWeight.w400,
+                                          ),
+                                          textAlign: TextAlign.center,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              );
+                            } else {
+                              final isValue = header == 'Value';
+                              return Container(
+                                width: widthOf(header),
+                                padding: const EdgeInsets.symmetric(horizontal: 8.0),
+                                child: Text(
+                                  row[header].toString(),
+                                  style: cellStyle.copyWith(
+                                    color: isValue ? _getColorForType(row['Type'].toString()) : T.label,
+                                    fontWeight: isValue ? FontWeight.w600 : FontWeight.w400,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                              );
+                            }
+                          }).toList(),
+                        ),
+                      ),
+                    const SizedBox(height: 12),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _summaryStrip() {
+    final typeEntries = _displayValuesByType.entries.toList();
+    return SizedBox(
+      height: 118,
+      child: ListView.separated(
+        controller: _scrollController,
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+        itemCount: typeEntries.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 10),
+        itemBuilder: (context, colIndex) {
+          final entry = typeEntries[colIndex];
+          String type = entry.key;
+          List<double> values = entry.value;
+
+          double sum = values.fold(0.0, (total, value) => total + value);
+          double max = values.isEmpty ? 0 : values.reduce((a, b) => a > b ? a : b);
+          double avg = values.isNotEmpty ? sum / values.length : 0.0;
+
+          double opening = 0;
+          double closing = 0;
+          for (var v in values) {
+            if (v != 0) {
+              opening = v;
+              break;
+            }
+          }
+          for (var i = values.length - 1; i >= 0; i--) {
+            if (values[i] != 0) {
+              closing = values[i];
+              break;
+            }
+          }
+          double change = closing - opening;
+          double percentChange = opening != 0 ? double.parse(((change / opening) * 100).toStringAsFixed(1)) : 100;
+          List<double> nonZeroValues = values.where((v) => v != 0).toList();
+          double low = nonZeroValues.isNotEmpty ? nonZeroValues.reduce((a, b) => a < b ? a : b) : 0;
+
+          final stock = _selectedSummaryMode == "Stock";
+          final selected = _selectedTypes.contains(type);
+          final c = _getColorForType(type);
+          final labels = _getSummaryLabels();
+          final name = type.toLowerCase() == "debit" ? "Outflow" : (type.toLowerCase() == "credit" ? "Income" : type);
+
+          Widget stat(String label, String value) => Row(children: [
+                Expanded(child: Text(label, style: TextStyle(fontSize: 11, color: T.label2), maxLines: 1)),
+                Text(value, style: TextStyle(fontSize: 12, color: T.label, fontWeight: FontWeight.w600)),
+              ]);
+
+          return Pressable(
+            onTap: () {
+              setState(() {
+                if (_selectedTypes.contains(type)) {
+                  _selectedTypes.remove(type);
+                } else {
+                  _selectedTypes.add(type);
+                }
+              });
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              width: 158,
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              decoration: BoxDecoration(
+                color: selected ? c.withValues(alpha: T.dark ? 0.16 : 0.10) : T.card2,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: selected ? c.withValues(alpha: 0.7) : Colors.transparent, width: 1.2),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(color: selected ? c : T.label3, shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: selected ? c : T.label2)),
+                    ),
+                  ]),
+                  const Spacer(),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      stock
+                          ? '${_formatYAxisValue(change, 1)} (${_formatYAxisValue(percentChange, 1)}%)'
+                          : '${getPrimaryCurrencySymbol()}${_formatYAxisValue(sum, 1)}',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: T.label, letterSpacing: -0.3),
+                    ),
+                  ),
+                  Text(labels[stock ? 'change' : 'total']!.replaceAll(':', ''), style: TextStyle(fontSize: 11, color: T.label2)),
+                  const SizedBox(height: 4),
+                  stat(labels[stock ? 'high' : 'max']!.replaceAll(':', ''), stock ? max.toString() : _formatYAxisValue(max, 1)),
+                  stat(labels[stock ? 'low' : 'avg']!.replaceAll(':', ''), stock ? low.toString() : _formatYAxisValue(avg, 1)),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    PopupMenuItem<String> popupMenuItem;
-    if (_selectedSummaryMode == "Transaction") {
-      popupMenuItem = PopupMenuItem<String>(
-        value: "Set Chart Mode : 'Stock'",
-        child: Text("Set Chart Mode : 'Stock'"),
-      );
-    } else {
-      popupMenuItem = PopupMenuItem<String>(
-        value: "Set Chart Mode : 'Transaction'",
-        child: Text("Set Chart Mode : 'Transaction'"),
-      );
-    }
-
-
-    List<Map<String, dynamic>> customTransactions =
-        CustomTransactionStorage.load(widget.chartName);
-    if ((_dates.isEmpty || _values.isEmpty || _types.isEmpty) &&
-        customTransactions.isEmpty) {
+    if ((_dates.isEmpty || _values.isEmpty || _types.isEmpty) && _customCount == 0) {
       return Center(
-        child: Text(
-          "Nothing to show",
-          style: TextStyle(fontSize: 18, color: Colors.grey[400]),
+        child: EmptyState(
+          icon: CupertinoIcons.chart_bar_alt_fill,
+          title: 'Nothing to show',
+          message: 'Import transactions or add a custom one to start this chart.',
         ),
       );
+    }
+    if (_dates.isEmpty) {
+      return Center(child: Text("Nothing to show", style: TS.subhead.copyWith(color: T.label2)));
     }
     final filteredValues = _displayValuesByType.entries
         .where((entry) => _selectedTypes.contains(entry.key))
         .map((entry) => entry.value)
         .expand((values) => values)
         .toList();
-    double maxY = filteredValues.isNotEmpty
-        ? filteredValues.reduce((a, b) => a > b ? a : b)
-        : 0.0;
+    double maxY = filteredValues.isNotEmpty ? filteredValues.reduce((a, b) => a > b ? a : b) : 0.0;
     double margin = maxY * 0.5;
     double yAxisMaxValue = maxY + margin;
-    String chartTitle = '';
-    Map<String, DateTime?> firstVisibleDates = {};
-    for (String type in _displayDatesByType.keys) {
-      firstVisibleDates[type] = _displayDatesByType[type]!.isNotEmpty
-          ? _displayDatesByType[type]!.first
-          : null;
-    }
-    DateTime? firstVisibleDate = firstVisibleDates.values
-        .firstWhere((date) => date != null, orElse: () => null);
-    if (firstVisibleDate != null) {
-      DateTime currentDate = _dates[_currentIndex];
-      DateTime today = DateTime.now();
-      bool includePrefix = false;
-      String prefix = "";
-      switch (_selectedPeriod) {
-        case '1D':
-          {
-            DateTime periodStart =
-                DateTime(currentDate.year, currentDate.month, currentDate.day);
-            DateTime periodEnd = periodStart.add(Duration(days: 1));
-            if (today
-                    .isAfter(periodStart.subtract(Duration(microseconds: 1))) &&
-                today.isBefore(periodEnd)) {
-              includePrefix = true;
-              prefix = "Today, ";
-            }
-            String baseTitle =
-                DateFormat('d MMM yyyy').format(firstVisibleDate);
-            chartTitle = includePrefix ? prefix + baseTitle : baseTitle;
-          }
-          break;
-        case '7D':
-          {
-            int daysToMonday = currentDate.weekday - DateTime.monday;
-            DateTime periodStart = DateTime(currentDate.year, currentDate.month,
-                currentDate.day - daysToMonday);
-            DateTime periodEnd = periodStart.add(Duration(days: 7));
-            if (today
-                    .isAfter(periodStart.subtract(Duration(microseconds: 1))) &&
-                today.isBefore(periodEnd)) {
-              includePrefix = true;
-              prefix = "This Week of ";
-            }
-            String baseTitle =
-                DateFormat('d MMM yyyy').format(firstVisibleDate);
-            chartTitle =
-                includePrefix ? prefix + baseTitle : "Week of $baseTitle";
-          }
-          break;
-        case '1M':
-          {
-            DateTime periodStart =
-                DateTime(currentDate.year, currentDate.month, 1);
-            DateTime periodEnd = currentDate.month < 12
-                ? DateTime(currentDate.year, currentDate.month + 1, 1)
-                : DateTime(currentDate.year + 1, 1, 1);
-            if (today
-                    .isAfter(periodStart.subtract(Duration(microseconds: 1))) &&
-                today.isBefore(periodEnd)) {
-              includePrefix = true;
-              prefix = "This Month of ";
-            }
-            String baseTitle = DateFormat('MMM yyyy').format(firstVisibleDate);
-            chartTitle =
-                includePrefix ? prefix + baseTitle : "Month of $baseTitle";
-          }
-          break;
-        case '1Y':
-          {
-            DateTime periodStart = DateTime(currentDate.year, 1, 1);
-            DateTime periodEnd = DateTime(currentDate.year + 1, 1, 1);
-            if (today
-                    .isAfter(periodStart.subtract(Duration(microseconds: 1))) &&
-                today.isBefore(periodEnd)) {
-              includePrefix = true;
-              prefix = "This Year ";
-            }
-            String baseTitle = DateFormat('yyyy').format(firstVisibleDate);
-            chartTitle =
-                includePrefix ? prefix + baseTitle : "Year $baseTitle";
-          }
-          break;
-        case '5Y':
-          {
-            final startYear = DateFormat('yyyy').format(firstVisibleDate);
-            final endYear = DateFormat('yyyy')
-                .format(firstVisibleDate.add(Duration(days: 5 * 365)));
-            chartTitle = 'Years $startYear-$endYear';
-          }
-          break;
-        default:
-          break;
-      }
-    }
+    final chartTitle = _chartTitle();
+    final canBack = _currentIndex > 0;
+    final canNext = _currentIndex < _dates.length - 1;
 
     return Stack(
       children: [
-        Padding(
-          padding: EdgeInsets.all(8.0),
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.grey[900],
-              border: Border.all(color: Colors.grey[600]!, width: 1.5),
-              borderRadius: BorderRadius.circular(16.0),
-            ),
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(8.0),
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      Center(
-                        child: InkWell(
-                          onTap: _handleOpenDatePicker,
-                          child: Text(
-                            chartTitle,
-                            style: TextStyle(
-                              fontFamily: 'sans-serif',
-                              color: Colors.blue.shade400,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w500,
-                            ),
+        Container(
+          margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          decoration: BoxDecoration(
+            color: T.card,
+            borderRadius: BorderRadius.circular(22),
+            boxShadow: T.dark ? null : [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 16, offset: const Offset(0, 4))],
+          ),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 6, 6),
+                child: Row(children: [
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _handleOpenDatePicker,
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(children: [
+                          Flexible(
+                            child: Text(chartTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: T.label, letterSpacing: -0.4)),
                           ),
-                        ),
-                      ),
-                      Positioned(
-                        right: 0,
-
-
-                        child: PopupMenuButton<String>(
-                          offset: Offset(0, 10), // shifts the entire menu 8px down
-                          shape: RoundedRectangleBorder(
-                            side: BorderSide(
-                              color: Colors.grey.shade700, // border color
-                              width: 1.0,                  // border width
-                            ),
-                            borderRadius: BorderRadius.circular(10.0),
-                          ),
-                          icon: Icon(
-                            Icons.edit_sharp,
-                            color: Colors.blue.shade200,
-                            size: 28,
-                          ),
-                          onSelected: _handleEditChartMenuSelection,
-                          itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-                            PopupMenuItem<String>(
-                              value: 'Add / Remove Transactions',
-                              child: Text('Add / Remove Transactions'),
-                            ),
-                            PopupMenuItem<String>(
-                              value: 'Add / Remove Categories',
-                              child: Text('Add / Remove Categories'),
-                            ),
-                            PopupMenuItem<String>(
-                              value: 'See Recurring Transactions',
-                              child: Text('See Recurring Transactions'),
-                            ),
-                            popupMenuItem,
-                          ],
-                        ),
-
-
-
-
-                      ),
-                    ],
+                          const SizedBox(width: 4),
+                          Icon(CupertinoIcons.chevron_down, size: 14, color: T.tint),
+                        ]),
+                        const SizedBox(height: 1),
+                        Text(_selectedSummaryMode == "Stock" ? 'Stock mode · tap to pick a date' : 'Tap to pick a date',
+                            style: TS.caption),
+                      ]),
+                    ),
+                  ),
+                  NavIconButton(icon: CupertinoIcons.ellipsis_circle, tooltip: 'Edit chart', onPressed: _openEditMenu),
+                ]),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Segmented<String>(
+                    value: _selectedPeriod,
+                    children: {for (final p in const ['1D', '7D', '1M', '1Y', '5Y']) p: Text(p)},
+                    onChanged: _handlePeriodButtonPressed,
                   ),
                 ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: ['1D', '7D', '1M', '1Y', '5Y']
-                      .map((period) => Expanded(
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 4.0),
-                              child: TextButton(
-                                style: ButtonStyle(
-                                  backgroundColor: WidgetStateProperty.all(
-                                    _selectedPeriod == period
-                                        ? Colors.grey[800]
-                                        : Colors.grey[900],
-                                  ),
-                                  foregroundColor: WidgetStateProperty.all(
-                                    _selectedPeriod == period
-                                        ? Colors.grey[300]
-                                        : Colors.blue[200],
-                                  ),
-                                ),
-                                onPressed: () =>
-                                    _handlePeriodButtonPressed(period),
-                                child: Text(
-                                  period,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ))
-                      .toList(),
-                ),
-                Expanded(
-                  child: AspectRatio(
-                    aspectRatio: 1.4,
+              ),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  child: KeyedSubtree(
+                    key: ValueKey(_selectedChartView),
                     child: _selectedChartView == 'Line'
-                        ? LayoutBuilder(
-                            builder: (context, constraints) {
-                              double chartWidth = constraints.maxWidth;
-                              double chartHeight = constraints.maxHeight;
-                              List<Widget> overlayLabels = _buildOverlayLabels(
-                                displayDatesByType: _displayDatesByType,
-                                displayValuesByType: _displayValuesByType,
-                                selectedTypes: _selectedTypes,
-                                chartWidth: chartWidth,
-                                chartHeight: chartHeight,
-                                yAxisMaxValue: yAxisMaxValue,
-                                formatYAxisValue: _formatYAxisValue,
-                                getColorForType: _getColorForType,
-                              );
-                              return Stack(
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: LineChart(
-                                          LineChartData(
-                                            extraLinesData: ExtraLinesData(
-                                              verticalLines: _touchX != null
-                                                  ? [
-                                                      VerticalLine(
-                                                        x: _touchX!,
-                                                        color: Colors.blueGrey
-                                                            .withValues(
-                                                                alpha: 0.25),
-                                                        strokeWidth: 3,
-                                                      ),
-                                                    ]
-                                                  : [],
-                                            ),
-                                            gridData: FlGridData(
-                                              show: true,
-                                              getDrawingHorizontalLine:
-                                                  (value) => FlLine(
-                                                      color: Colors.grey[600]!,
-                                                      strokeWidth: 0.5),
-                                              drawVerticalLine: false,
-                                            ),
-                                            backgroundColor:
-                                                const Color.fromARGB(
-                                                    255, 40, 34, 34),
-                                            borderData: FlBorderData(
-                                              show: true,
-                                              border: Border(
-                                                bottom: BorderSide(
-                                                    color: Colors.grey[600]!,
-                                                    width: 1.0),
-                                              ),
-                                            ),
-                                            titlesData: FlTitlesData(
-                                              leftTitles: AxisTitles(
-                                                sideTitles: SideTitles(
-                                                  showTitles: true,
-                                                  reservedSize: 44,
-                                                  getTitlesWidget:
-                                                      (value, meta) {
-                                                    if (value ==
-                                                            yAxisMaxValue ||
-                                                        value == 0 ||
-                                                        value == meta.min) {
-                                                      return Container();
-                                                    }
-                                                    return Padding(
-                                                      padding:
-                                                          const EdgeInsets.all(
-                                                              8.0),
-                                                      child: Text(
-                                                        _formatYAxisValue(
-                                                            value, 0),
-                                                        style: TextStyle(
-                                                            fontSize: 12,
-                                                            color: Colors
-                                                                .grey[300]),
-                                                      ),
-                                                    );
-                                                  },
-                                                ),
-                                              ),
-                                              bottomTitles: AxisTitles(
-                                                sideTitles: SideTitles(
-                                                  maxIncluded:
-                                                      _selectedPeriod != '5Y',
-                                                  showTitles: true,
-                                                  reservedSize: 20,
-                                                  interval:
-                                                      _getIntervalForPeriod(
-                                                          _selectedPeriod),
-                                                  getTitlesWidget:
-                                                      (value, meta) {
-                                                    final index = value.toInt();
-                                                    final allDates =
-                                                        _displayDatesByType
-                                                            .values
-                                                            .expand((dates) =>
-                                                                dates)
-                                                            .toList();
-                                                    if (index >= 0 &&
-                                                        index <
-                                                            allDates.length) {
-                                                      final date =
-                                                          allDates[index];
-                                                      switch (_selectedPeriod) {
-                                                        case '1D':
-                                                          return Text(
-                                                            DateFormat('HH:mm')
-                                                                .format(date),
-                                                            style: TextStyle(
-                                                                fontSize: 11,
-                                                                color: Colors
-                                                                    .grey[500]),
-                                                          );
-                                                        case '7D':
-                                                          return Text(
-                                                            DateFormat('EEE')
-                                                                .format(date),
-                                                            style: TextStyle(
-                                                                fontSize: 11,
-                                                                color: Colors
-                                                                    .grey[500]),
-                                                          );
-                                                        case '1M':
-                                                          return Text(
-                                                            '${date.day}${(date.day % 100 >= 11 && date.day % 100 <= 13) ? 'th' : (date.day % 10 == 1 ? 'st' : date.day % 10 == 2 ? 'nd' : date.day % 10 == 3 ? 'rd' : 'th')}',
-                                                            style: TextStyle(
-                                                                fontSize: 11,
-                                                                color: Colors
-                                                                    .grey[500]),
-                                                          );
-                                                        case '1Y':
-                                                          return Text(
-                                                            DateFormat('MMM')
-                                                                .format(date),
-                                                            style: TextStyle(
-                                                                fontSize: 11,
-                                                                color: Colors
-                                                                    .grey[500]),
-                                                          );
-                                                        case '5Y':
-                                                          return Text(
-                                                            DateFormat(
-                                                                    'MMM yyyy')
-                                                                .format(date),
-                                                            style: TextStyle(
-                                                                fontSize: 11,
-                                                                color: Colors
-                                                                    .grey[500]),
-                                                          );
-                                                        default:
-                                                          return Container();
-                                                      }
-                                                    }
-                                                    return Container();
-                                                  },
-                                                ),
-                                              ),
-                                              rightTitles: AxisTitles(
-                                                sideTitles: SideTitles(
-                                                    showTitles: false),
-                                              ),
-                                              topTitles: AxisTitles(
-                                                sideTitles: SideTitles(
-                                                    showTitles: false),
-                                              ),
-                                            ),
-                                            clipData: FlClipData(
-                                              left: false,
-                                              top: true,
-                                              right: true,
-                                              bottom: true,
-                                            ),
-                                            lineBarsData: _displayDatesByType
-                                                .entries
-                                                .where((entry) => _selectedTypes
-                                                    .contains(entry.key))
-                                                .map((entry) {
-                                              String type = entry.key;
-                                              List<DateTime> dates =
-                                                  entry.value;
-                                              List<double> values =
-                                                  _displayValuesByType[type]!;
-                                              List<FlSpot> spots =
-                                                  List.generate(
-                                                dates.length,
-                                                (index) => FlSpot(
-                                                    index.toDouble(),
-                                                    values[index]),
-                                              );
-                                              if (spots
-                                                  .every((s) => s.y == 0)) {
-                                                spots.clear();
-                                              } else {
-                                                while (spots.length > 1 &&
-                                                    spots.first.y == 0 &&
-                                                    spots[1].y == 0) {
-                                                  spots.removeAt(0);
-                                                }
-                                                while (spots.length > 1 &&
-                                                    spots.last.y == 0 &&
-                                                    spots[spots.length - 2].y ==
-                                                        0) {
-                                                  spots.removeLast();
-                                                }
-                                              }
-                                              return LineChartBarData(
-                                                spots: spots,
-                                                isCurved: true,
-                                                color: _getColorForType(type),
-                                                barWidth: 2,
-                                                dotData: FlDotData(
-                                                  show: true,
-                                                  getDotPainter: (FlSpot spot,
-                                                      double percent,
-                                                      LineChartBarData barData,
-                                                      int index) {
-                                                    if (spot.y == 0) {
-                                                      return FlDotCirclePainter(
-                                                        radius: 0,
-                                                        color:
-                                                            Colors.transparent,
-                                                        strokeWidth: 0,
-                                                      );
-                                                    }
-                                                    return FlDotCirclePainter(
-                                                      radius: 4,
-                                                      color: _getColorForType(
-                                                          type),
-                                                      strokeWidth: 1,
-                                                      strokeColor: Colors.grey,
-                                                    );
-                                                  },
-                                                ),
-                                                belowBarData: BarAreaData(
-                                                  show: true,
-                                                  gradient: LinearGradient(
-                                                    colors: [
-                                                      _getColorForType(type)
-                                                          .withValues(alpha: 0.0),
-                                                      _getColorForType(type)
-                                                          .withValues(alpha: 0.5),
-                                                    ],
-                                                    begin:
-                                                        Alignment.bottomCenter,
-                                                    end: Alignment.topCenter,
-                                                  ),
-                                                ),
-                                              );
-                                            }).toList(),
-                                            maxY: yAxisMaxValue,
-                                            lineTouchData: LineTouchData(
-                                              touchCallback: (FlTouchEvent
-                                                      event,
-                                                  LineTouchResponse? response) {
-                                                if (!event
-                                                        .isInterestedForInteractions ||
-                                                    response == null ||
-                                                    response.lineBarSpots ==
-                                                        null ||
-                                                    response.lineBarSpots!
-                                                        .isEmpty) {
-                                                  setState(() {
-                                                    _touchX = null;
-                                                  });
-                                                  return;
-                                                }
-                                                setState(() {
-                                                  _touchX = response
-                                                      .lineBarSpots![0].x;
-                                                });
-                                              },
-                                              getTouchedSpotIndicator:
-                                                  (LineChartBarData barData,
-                                                      List<int> spotIndexes) {
-                                                return spotIndexes
-                                                    .map((int index) {
-                                                  return TouchedSpotIndicatorData(
-                                                    FlLine(
-                                                      color: Colors.transparent,
-                                                      strokeWidth: 2,
-                                                    ),
-                                                    FlDotData(
-                                                      show: true,
-                                                      getDotPainter:
-                                                          (FlSpot spot,
-                                                              double percent,
-                                                              LineChartBarData
-                                                                  barData,
-                                                              int index) {
-                                                        return FlDotCirclePainter(
-                                                          radius: 6,
-                                                          color: Colors.white,
-                                                          strokeWidth: 0,
-                                                        );
-                                                      },
-                                                    ),
-                                                  );
-                                                }).toList();
-                                              },
-                                              touchTooltipData:
-                                                  LineTouchTooltipData(
-                                                tooltipRoundedRadius: 8.0,
-                                                showOnTopOfTheChartBoxArea:
-                                                    true,
-                                                fitInsideHorizontally: true,
-                                                fitInsideVertically: true,
-                                                tooltipPadding:
-                                                    const EdgeInsets.all(8),
-                                                getTooltipColor:
-                                                    (touchedSpot) => Colors
-                                                        .blueGrey
-                                                        .withValues(
-                                                            alpha: 0.40),
-                                                tooltipBorder: BorderSide(
-                                                  color: Colors.grey[600]!,
-                                                  width: 1.5,
-                                                ),
-                                                getTooltipItems:
-                                                    (List<LineBarSpot>
-                                                        touchedSpots) {
-                                                  if (touchedSpots.isEmpty) {
-                                                    return [];
-                                                  }
-                                                  final filteredTypes =
-                                                      _displayDatesByType.entries
-                                                          .where((entry) =>
-                                                              _selectedTypes
-                                                                  .contains(
-                                                                      entry
-                                                                          .key))
-                                                          .map((entry) =>
-                                                              entry.key)
-                                                          .toList();
-                                                  return touchedSpots
-                                                      .map((barSpot) {
-                                                        final int barIndex =
-                                                            barSpot.barIndex;
-                                                        if (barIndex < 0 ||
-                                                            barIndex >=
-                                                                filteredTypes
-                                                                    .length) {
-                                                          return null;
-                                                        }
-                                                        final String type =
-                                                            filteredTypes[
-                                                                barIndex];
-                                                        final int dataIndex =
-                                                            barSpot.x.toInt();
-                                                        if (dataIndex < 0 ||
-                                                            dataIndex >=
-                                                                _displayDatesByType[
-                                                                        type]!
-                                                                    .length) {
-                                                          return null;
-                                                        }
-                                                        final DateTime
-                                                            timestamp =
-                                                            _displayDatesByType[
-                                                                    type]![
-                                                                dataIndex];
-                                                        final double value =
-                                                            _displayValuesByType[
-                                                                    type]![
-                                                                dataIndex];
-                                                        return LineTooltipItem(
-                                                          '${_formatTooltipTimestamp(timestamp)}: ${_selectedSummaryMode != "Stock"?_formatYAxisValue(value, 1) : value}',
-                                                          TextStyle(
-                                                            color:
-                                                                _getColorForType(
-                                                                    type),
-                                                            fontSize: 15,
-                                                            fontWeight:
-                                                                FontWeight.bold,
-                                                          ),
-                                                        );
-                                                      })
-                                                      .whereType<
-                                                          LineTooltipItem>()
-                                                      .toList();
-                                                },
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      SizedBox(width: 15),
-                                    ],
-                                  ),
-                                  ...overlayLabels,
-                                ],
-                              );
-                            },
-                          )
-                        : _selectedChartView == 'List'
-                            ? Center(
-                                child: ListView(
-                                  scrollDirection: Axis.horizontal,
-                                  children: [
-                                    Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Padding(
-                                          padding: const EdgeInsets.only(
-                                              top: 28.0, left: 8.0, right: 8.0),
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                                vertical: 12.0,
-                                                horizontal: 8.0),
-                                            decoration: BoxDecoration(
-                                              border: Border(
-                                                bottom: BorderSide(
-                                                    color: Colors.grey[300]!,
-                                                    width: 1.0),
-                                                top: BorderSide(
-                                                    color: Colors.grey[300]!,
-                                                    width: 1.0),
-                                              ),
-                                            ),
-                                            child: Row(
-                                              children: _prepareCsvData()
-                                                      .isNotEmpty
-                                                  ? _getOrderedColumns(
-                                                          _prepareCsvData()
-                                                              .first)
-                                                      .where((header) =>
-                                                          header != 'rawDate')
-                                                      .map((header) {
-                                                      return Container(
-                                                        width: [
-                                                          'timestamp',
-                                                          'type',
-                                                          'value'
-                                                        ].contains(header
-                                                                .toString()
-                                                                .toLowerCase())
-                                                            ? 120
-                                                            : 170,
-                                                        padding: EdgeInsets
-                                                            .symmetric(
-                                                                horizontal:
-                                                                    8.0),
-                                                        child: Text(
-                                                          header,
-                                                          style: TextStyle(
-                                                            fontWeight:
-                                                                FontWeight.bold,
-                                                            color: Colors
-                                                                .grey[300],
-                                                            fontSize: 16,
-                                                          ),
-                                                          textAlign:
-                                                              TextAlign.center,
-                                                        ),
-                                                      );
-                                                    }).toList()
-                                                  : [],
-                                            ),
-                                          ),
-                                        ),
-                                        Expanded(
-                                          child: SingleChildScrollView(
-                                            scrollDirection: Axis.vertical,
-                                            child: Column(
-                                              children: _prepareCsvData()
-                                                  .where((row) => _selectedTypes
-                                                      .contains(row['Type']))
-                                                  .map((row) {
-                                                final orderedKeys =
-                                                    _getOrderedColumns(row)
-                                                        .where((header) =>
-                                                            header != 'rawDate')
-                                                        .toList();
-                                                return Padding(
-                                                  padding: const EdgeInsets
-                                                      .symmetric(
-                                                      vertical: 10.0,
-                                                      horizontal: 8.0),
-                                                  child: Row(
-                                                    children: orderedKeys
-                                                        .map((header) {
-                                                      if (header ==
-                                                          "Timestamp") {
-                                                        return InkWell(
-                                                          onTap: () {
-                                                            _handleTimestampTap(
-                                                                row['rawDate']);
-                                                          },
-                                                          child: Container(
-                                                            width: [
-                                                              'timestamp',
-                                                              'type',
-                                                              'value'
-                                                            ].contains(header
-                                                                    .toString()
-                                                                    .toLowerCase())
-                                                                ? 120
-                                                                : 170,
-                                                            padding: EdgeInsets
-                                                                .symmetric(
-                                                                    horizontal:
-                                                                        8.0),
-                                                            child: Text(
-                                                              row[header]
-                                                                  .toString(),
-                                                              style: TextStyle(
-                                                                decoration: _selectedPeriod ==
-                                                                        '1D'
-                                                                    ? null
-                                                                    : TextDecoration
-                                                                        .underline,
-                                                                decorationColor:
-                                                                    Colors.blue
-                                                                        .shade400,
-                                                                decorationThickness:
-                                                                    2.0,
-
-                                                                color: _selectedPeriod ==
-                                                                        '1D'
-                                                                    ? Colors.grey[
-                                                                        400]
-                                                                    : Colors
-                                                                        .blue
-                                                                        .shade400,
-                                                                fontSize: 16,
-                                                              ),
-                                                              textAlign:
-                                                                  TextAlign
-                                                                      .center,
-                                                            ),
-                                                          ),
-                                                        );
-                                                      }
-                                                      else if (header ==
-                                                          "Category") {
-
-                                                        final rawText = row[header].toString();
-                                                        final parts = rawText.split(',\n');
-
-                                                        //TBDO PRINT
-                                                        /*print("parts");
-                                                        for (var part in parts) {
-                                                          print("part ${part}");
-                                                        }*/
-
-
-                                                        final rawMerchant = row['Merchant'].toString();
-                                                        final merchantParts = rawMerchant.split(',\n');
-
-                                                        return Column(
-                                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                                          children: [
-                                                            for (int i = 0; i < parts.length; i++) ...[
-                                                              InkWell(
-                                                                onTap: () {
-                                                                  _handleCategoryTap(merchantParts[i].trim());
-                                                                },
-                                                                child: Container(
-                                                                  width: ['timestamp', 'type', 'value']
-                                                                      .contains(header.toString().toLowerCase())
-                                                                      ? 120
-                                                                      : 170,
-                                                                  padding: EdgeInsets.symmetric(horizontal: 8.0),
-                                                                  child: Text(
-                                                                    parts[i].trim() + (i != parts.length - 1?',':''),
-                                                                    style: TextStyle(
-                                                                      decoration: _selectedPeriod != '1D'
-                                                                          ? null
-                                                                          : TextDecoration.underline,
-                                                                      decorationColor: Colors.blue.shade400,
-                                                                      decorationThickness: 2.0,
-                                                                      color: _selectedPeriod != '1D'
-                                                                          ? Colors.grey[400]
-                                                                          : Colors.blue.shade400,
-                                                                      fontSize: 16,
-                                                                    ),
-                                                                    textAlign: TextAlign.center,
-                                                                  ),
-                                                                ),
-                                                              ),
-                                                            ],
-                                                          ],
-                                                        );
-
-
-
-                                                      }
-                                                      else {
-                                                        return Container(
-                                                          width: [
-                                                            'timestamp',
-                                                            'type',
-                                                            'value'
-                                                          ].contains(header
-                                                                  .toString()
-                                                                  .toLowerCase())
-                                                              ? 120
-                                                              : 170,
-                                                          padding: EdgeInsets
-                                                              .symmetric(
-                                                                  horizontal:
-                                                                      8.0),
-                                                          child: Text(
-                                                            row[header]
-                                                                .toString(),
-                                                            style: TextStyle(
-                                                              color: Colors
-                                                                  .grey[400],
-                                                              fontSize: 16,
-                                                            ),
-                                                            textAlign: TextAlign
-                                                                .center,
-                                                          ),
-                                                        );
-                                                      }
-                                                    }).toList(),
-                                                  ),
-                                                );
-                                              }).toList(),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              )
-                            : Center(
-                                child: Text(
-                                  'Pi Chart View (Coming Soon)',
-                                  style: TextStyle(color: Colors.grey[400]),
-                                ),
-                              ),
+                        ? Padding(padding: const EdgeInsets.only(top: 22, right: 4), child: _lineChart(yAxisMaxValue))
+                        : _listView(),
                   ),
                 ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Row(
                   children: [
-                    IconButton(
-                      iconSize: 45,
-                      icon: Icon(
-                        Icons.chevron_left,
-                        color: _currentIndex > 0
-                            ? Colors.blue.shade200
-                            : Colors.grey[600],
-                      ),
-                      onPressed: _currentIndex > 0
-                          ? () {
-                              _navigate(-1);
-                            }
-                          : null,
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(vertical: 1.0),
-                      decoration: BoxDecoration(
-                        color: Colors.grey[900],
-                        border:
-                            Border.all(color: Colors.grey[600]!, width: 1.2),
-                        borderRadius: BorderRadius.circular(20.0),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          {'view': 'List', 'icon': Icons.list},
-                          {'view': 'Line', 'icon': Icons.show_chart},
-                        ].map((tab) {
-                          return Padding(
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 1.0),
-                            child: SizedBox(
-                              width: 36,
-                              height: 30,
-                              child: TextButton(
-                                style: ButtonStyle(
-                                  padding:
-                                      WidgetStateProperty.all(EdgeInsets.zero),
-                                  backgroundColor: WidgetStateProperty.all(
-                                    _selectedChartView == tab['view']
-                                        ? Colors.grey[800]
-                                        : Colors.grey[900],
-                                  ),
-                                  foregroundColor: WidgetStateProperty.all(
-                                    _selectedChartView == tab['view']
-                                        ? Colors.blue
-                                        : Colors.grey[300],
-                                  ),
-                                  shape: WidgetStateProperty.all(
-                                    RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(20.0),
-                                    ),
-                                  ),
-                                ),
-                                onPressed: () => _handleChartViewChange(
-                                    tab['view'] as String),
-                                child: Icon(
-                                  tab['icon'] as IconData,
-                                  size: 16,
-                                ),
-                              ),
-                            ),
-                          );
-                        }).toList(),
+                    NavIconButton(icon: CupertinoIcons.chevron_left_circle_fill, tooltip: 'Previous', onPressed: canBack ? () => _navigate(-1) : null),
+                    const Spacer(),
+                    SizedBox(
+                      width: 120,
+                      child: Segmented<String>(
+                        value: _selectedChartView,
+                        children: const {
+                          'Line': Icon(CupertinoIcons.graph_square, size: 18),
+                          'List': Icon(CupertinoIcons.list_bullet, size: 18),
+                        },
+                        onChanged: _handleChartViewChange,
                       ),
                     ),
-                    IconButton(
-                      iconSize: 45,
-                      icon: Icon(
-                        Icons.chevron_right,
-                        color: _currentIndex < _dates.length - 1
-                            ? Colors.blue.shade200
-                            : Colors.grey[600],
-                      ),
-                      onPressed: _currentIndex < _dates.length - 1
-                          ? () {
-                              _navigate(1);
-                            }
-                          : null,
-                    ),
+                    const Spacer(),
+                    NavIconButton(icon: CupertinoIcons.chevron_right_circle_fill, tooltip: 'Next', onPressed: canNext ? () => _navigate(1) : null),
                   ],
                 ),
-                Container(
-                  width: MediaQuery.of(context).size.width * 0.90,
-                  alignment: Alignment.center,
-                  child: Divider(
-                    color: Colors.grey[800],
-                    thickness: 1.0,
-                    height: 0.0,
-                  ),
-                ),
-                SizedBox(
-                  height: MediaQuery.of(context).size.height * 0.15,
-                  child: Padding(
-                    padding: const EdgeInsets.all(8.0),
-                    child: ClipRect(
-                      child: Scrollbar(
-                        trackVisibility: true,
-                        interactive: true,
-                        thumbVisibility: true,
-                        thickness: 2.0,
-                        radius: Radius.circular(8.0),
-                        controller: _scrollController,
-                        child: SingleChildScrollView(
-                          controller: _scrollController,
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: () {
-                              final typeEntries =
-                                  _displayValuesByType.entries.toList();
-                              List<Widget> widgets = [];
-                              for (int colIndex = 0;
-                                  colIndex < typeEntries.length;
-                                  colIndex++) {
-                                final entry = typeEntries[colIndex];
-                                String type = entry.key;
-                                List<double> values = entry.value;
-
-                                // Calculate summary values
-                                double sum = values.fold(
-                                    0.0, (total, value) => total + value);
-                                double max =
-                                    values.reduce((a, b) => a > b ? a : b);
-                                double avg = values.isNotEmpty
-                                    ? sum / values.length
-                                    : 0.0;
-
-
-                                double opening = 0;
-                                double closing = 0;
-                                // Find first non-zero value
-                                for (var v in values) {
-                                  if (v != 0) {
-                                    opening = v;
-                                    break;
-                                  }
-                                }
-                                // Find last non-zero value
-                                for (var i = values.length - 1; i >= 0; i--) {
-                                  if (values[i] != 0) {
-                                    closing = values[i];
-                                    break;
-                                  }
-                                }
-                                double change = closing - opening;
-                                double percentChange = opening != 0
-                                    ? double.parse(((change / opening) * 100).toStringAsFixed(1))
-                                    : 100;
-
-                                // Low
-                                List<double> nonZeroValues = values.where((v) => v != 0).toList();
-                                double low = nonZeroValues.isNotEmpty
-                                    ? nonZeroValues.reduce((a, b) => a < b ? a : b)
-                                    : 0;
-
-                                widgets.add(
-                                  GestureDetector(
-                                    onTap: () {
-                                      setState(() {
-                                        if (_selectedTypes.contains(type)) {
-                                          _selectedTypes.remove(type);
-                                        } else {
-                                          _selectedTypes.add(type);
-                                        }
-                                      });
-                                    },
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Container(
-                                        padding: EdgeInsets.symmetric(
-                                            horizontal: 5.0),
-                                        decoration: BoxDecoration(
-                                          border: Border.all(
-                                            color: _selectedTypes.contains(type)
-                                                ? Colors.blue.shade300
-                                                : Colors.transparent,
-                                            width: 1.5,
-                                          ),
-                                          color: _selectedTypes.contains(type)
-                                              ? const Color.fromARGB(
-                                                  255, 50, 50, 50)
-                                              : Colors.transparent,
-                                          borderRadius:
-                                              BorderRadius.circular(8.0),
-                                        ),
-                                        width: 150,
-                                        child: Column(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.center,
-                                          children: [
-                                            Padding(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                      vertical: 5.0),
-                                              child: Text(
-                                                type.toLowerCase() == "debit"
-                                                    ? "Outflow"
-                                                    : (type.toLowerCase() ==
-                                                            "credit"
-                                                        ? "Income"
-                                                        : type),
-                                                style: TextStyle(
-                                                  fontSize: 20,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: _getColorForType(type),
-                                                ),
-                                                textAlign: TextAlign.center,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                            ),
-                                            SizedBox(height: 8.0),
-                                            Row(
-                                              mainAxisAlignment:
-                                                  MainAxisAlignment.spaceEvenly,
-                                              children: [
-                                                Text(
-                                                  _getSummaryLabels()[_selectedSummaryMode == "Stock"? 'change' : 'total']!,
-                                                  style: TextStyle(
-                                                      fontSize: 12,
-                                                      color: Colors.grey[150],
-                                                      fontWeight:
-                                                          FontWeight.w900),
-                                                ),
-                                                Text(
-                                                  _formatYAxisValue(_selectedSummaryMode == "Stock"? change: sum, 1) + (_selectedSummaryMode == "Stock"? " (${_formatYAxisValue(percentChange, 1)}%)" : ""),
-                                                  style: TextStyle(
-                                                      fontSize: _selectedSummaryMode == "Stock"? 12: 15,
-                                                      color: Colors.grey[400],
-                                                      fontWeight:
-                                                          FontWeight.w500),
-                                                ),
-                                              ],
-                                            ),
-                                            SizedBox(height: 4.0),
-                                            Row(
-                                              mainAxisAlignment:
-                                                  MainAxisAlignment.spaceEvenly,
-                                              children: [
-                                                Text(
-                                                  _getSummaryLabels()[_selectedSummaryMode == "Stock"? 'high' : 'max']!,
-                                                  style: TextStyle(
-                                                      fontSize: 11,
-                                                      color: Colors.grey[150],
-                                                      fontWeight:
-                                                          FontWeight.w500),
-                                                ),
-                                                Text(
-                                                  _selectedSummaryMode == "Stock"? max.toString() : _formatYAxisValue(max, 1),
-                                                  style: TextStyle(
-                                                      fontSize: _selectedSummaryMode == "Stock"? 12: 13,
-                                                      color: Colors.grey[400],
-                                                      fontWeight:
-                                                          FontWeight.w500),
-                                                ),
-                                              ],
-                                            ),
-                                            SizedBox(height: 4.0),
-                                            Row(
-                                              mainAxisAlignment:
-                                                  MainAxisAlignment.spaceEvenly,
-                                              children: [
-                                                Text(
-                                                  _getSummaryLabels()[_selectedSummaryMode == "Stock"? 'low' : 'avg']!,
-                                                  style: TextStyle(
-                                                      fontSize: 11,
-                                                      color: Colors.grey[150],
-                                                      fontWeight:
-                                                          FontWeight.w500),
-                                                ),
-                                                Text(
-                                                  _selectedSummaryMode == "Stock"? low.toString() : _formatYAxisValue(avg, 1),
-                                                  style: TextStyle(
-                                                      fontSize: _selectedSummaryMode == "Stock"? 12: 13,
-                                                      color: Colors.grey[400],
-                                                      fontWeight:
-                                                          FontWeight.w500),
-                                                ),
-                                              ],
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                );
-                                if (colIndex < typeEntries.length - 1) {
-                                  widgets.add(
-                                    Container(
-                                      alignment: Alignment.center,
-                                      height:
-                                          MediaQuery.of(context).size.height *
-                                              0.15 *
-                                              0.7,
-                                      child: VerticalDivider(
-                                        color: Colors.grey[800],
-                                        thickness: 1.0,
-                                        width: 30.0,
-                                      ),
-                                    ),
-                                  );
-                                }
-                              }
-                              return widgets;
-                            }(),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+              ),
+              _summaryStrip(),
+            ],
           ),
         ),
         if (_isLoading)
-          Container(
-            color: Colors.black54,
-            child: Center(
-              child: CircularProgressIndicator(
-                color: Colors.blueAccent,
-              ),
-            ),
-          ),
+          Positioned.fill(child: Center(child: CupertinoActivityIndicator(radius: 14, color: T.label2))),
       ],
     );
   }
 }
 
+// ============================================================================
+// Screens opened from the chart's ⋯ menu
+// ============================================================================
 
-/// GUI helpers for CustomTransactionsScreen and RecurringTransactionsScreen:
-
-/// For displaying the added custom transactions
-Widget buildTransactionHeader(List<String> columns, bool largeWidth) {
-  return Padding(
-    padding: const EdgeInsets.only(top: 20.0),
-    child: Row(
-      children: columns.map((col) {
-        return Container(
-          decoration: BoxDecoration(
-            color: Colors.black,
-            border: Border(
-              bottom: BorderSide(color: Colors.grey.shade300),
-              top: BorderSide(color: Colors.grey.shade300),
-            ),
-          ),
-          width: largeWidth? 120.0 : 100.0,
-          height: 50.0,
-          alignment: Alignment.centerRight,
-          padding:
-          EdgeInsets.only(left: 8.0, right: 10.0, bottom: 8.0, top: 8.0),
-          child: Text(
-            col,
-            style: TextStyle(
-                fontWeight: FontWeight.bold, color: Colors.grey.shade300),
-            textAlign: TextAlign.center,
-          ),
-        );
-      }).toList(),
-    ),
-  );
+String _cellText(Map<String, dynamic> t, String col) {
+  var label = t[col]?.toString() ?? '';
+  if (col == "Value" && label.isNotEmpty) label = "${getPrimaryCurrencySymbol()}$label";
+  if (col == "Timestamp") label = label.replaceAll(",", "");
+  return label;
 }
-
-/// For displaying the added custom transactions
-Widget buildTransactionRows(List<String> columns, List<Map<String, dynamic>> transactions, bool largeWidth) {
-  return Column(
-    children: transactions.map((transaction) {
-      return Row(
-        children: columns.map((col) {
-          //print("col" + col.toString());
-          var label = transaction[col]?.toString();
-          if (col == "Value") {
-            label = "${getPrimaryCurrencySymbol()}. ${label!}";
-          } else if (col == "Timestamp") {
-            label = label!.replaceAll(",", "");
-          }
-          return Container(
-            width: largeWidth? 120.0 : 100.0,
-            height: 80.0,
-            alignment: largeWidth? Alignment.center : Alignment.centerRight,
-            padding: EdgeInsets.all(8.0),
-            child: Text(
-              label ?? '',
-              style: TextStyle(fontSize: 16, color: Colors.grey.shade300),
-              textAlign: TextAlign.center,
-            ),
-          );
-        }).toList(),
-      );
-    }).toList(),
-  );
-}
-
-
 
 class CustomTransactionsScreen extends StatefulWidget {
   final String chartName;
   final List<String> existingColumns;
-  const CustomTransactionsScreen({
-    super.key,
-    required this.chartName,
-    required this.existingColumns,
-  });
+  const CustomTransactionsScreen({super.key, required this.chartName, required this.existingColumns});
 
   @override
-  _CustomTransactionsScreenState createState() =>
-      _CustomTransactionsScreenState();
+  State<CustomTransactionsScreen> createState() => _CustomTransactionsScreenState();
 }
 
 class _CustomTransactionsScreenState extends State<CustomTransactionsScreen> {
@@ -2611,229 +1881,115 @@ class _CustomTransactionsScreenState extends State<CustomTransactionsScreen> {
     customTransactions = CustomTransactionStorage.load(widget.chartName);
   }
 
-  void _handleDeleteTransaction(int index) {
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: Text("Confirm Delete"),
-          content: Text("Are you sure you want to delete this transaction?"),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(context);
-              },
-              child: Text("Cancel"),
-            ),
-            TextButton(
-              onPressed: () async {
-                Navigator.pop(context);
-                setState(() {
-                  customTransactions.removeAt(index);
-                });
-                await CustomTransactionStorage.save(
-                    widget.chartName, customTransactions);
-                //print("Saved1: ${CustomTransactionStorage.load(widget.chartName)}");
-              },
-              child: Text("Delete"),
-            ),
-          ],
-        );
-      },
-    );
+  Future<void> _save() => CustomTransactionStorage.save(widget.chartName, customTransactions);
+
+  Future<void> _handleDeleteTransaction(Map<String, dynamic> txn) async {
+    final ok = await showIosConfirm(context,
+        title: "Delete transaction?", message: "This custom transaction will be removed from the chart.", confirm: "Delete", destructive: true);
+    if (!ok) return;
+    setState(() => customTransactions.remove(txn));
+    await _save();
   }
 
   Future<void> _handleDeleteAllTransactions() async {
-    bool confirm = await showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: Text("Confirm Delete All"),
-          content:
-              Text("Are you sure you want to delete all custom transactions?"),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text("Cancel"),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text("Delete All"),
-            ),
-          ],
-        );
-      },
-    );
-    if (confirm == true) {
-      setState(() {
-        customTransactions.clear();
-      });
-      await CustomTransactionStorage.save(widget.chartName, customTransactions);
-    }
+    final ok = await showIosConfirm(context,
+        title: "Delete all?", message: "Are you sure you want to delete all custom transactions?", confirm: "Delete All", destructive: true);
+    if (!ok) return;
+    setState(() => customTransactions.clear());
+    await _save();
   }
 
-  void _handleAddTransaction() async {
+  Future<void> _handleAddTransaction() async {
     final newTransaction = await Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (context) => AddCustomTransactionScreen(
-          existingColumns: widget.existingColumns,
-        ),
-      ),
+      MaterialPageRoute(builder: (context) => AddCustomTransactionScreen(existingColumns: widget.existingColumns)),
     );
     if (newTransaction != null) {
-      setState(() {
-        customTransactions.add(newTransaction);
-      });
-      await CustomTransactionStorage.save(
-          widget.chartName, customTransactions);
+      setState(() => customTransactions.add(newTransaction));
+      await _save();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final double fixedColumnHeight = 80.0;
-    final double fixedHeaderHeight = 50.0;
-    final double deleteColumnWidth = 50.0;
-
-    List<Map<String, dynamic>> customTransactions = CustomTransactionStorage.load(widget.chartName);
-    List<Map<String, dynamic>> sortedByTimestampCustomTxns = List.from(customTransactions)
+    final sorted = List<Map<String, dynamic>>.from(customTransactions)
       ..sort((a, b) {
-        final aTime = a['rawDate'] is DateTime ? a['rawDate'] : DateTime.fromMillisecondsSinceEpoch(0);
-        final bTime = b['rawDate'] is DateTime ? b['rawDate'] : DateTime.fromMillisecondsSinceEpoch(0);
-        return bTime.compareTo(aTime); // Descending
+        final aTime = a['rawDate'] is DateTime ? a['rawDate'] as DateTime : DateTime.fromMillisecondsSinceEpoch(0);
+        final bTime = b['rawDate'] is DateTime ? b['rawDate'] as DateTime : DateTime.fromMillisecondsSinceEpoch(0);
+        return bTime.compareTo(aTime); // Newest first
       });
+    final extraCols = widget.existingColumns.where((c) => !['Timestamp', 'Type', 'Value'].contains(c)).toList();
 
-    return WillPopScope(
-      onWillPop: () async {
-        await CustomTransactionStorage.save(
-            widget.chartName, customTransactions);
-        Navigator.pop(context, true);
+    return AdBackScope(
+      ads: false,
+      onBack: () async {
+        await _save();
         return true;
       },
-      child: Scaffold(
-        appBar: AppBar(
-            title: Text(
-          "Custom Transactions",
-          style: TextStyle(fontWeight: FontWeight.w200, fontSize: 22),
-        )),
-        body: LayoutBuilder(
-          builder: (context, constraints) {
-            return SingleChildScrollView(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                child: Stack(
-                  children: [
-                    Scrollbar(
-                      thickness: 1,
-
-                      thumbVisibility:
-                          true,
-                      trackVisibility:
-                          true,
-
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Padding(
-                          padding: EdgeInsets.only(right: deleteColumnWidth),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              buildTransactionHeader(widget.existingColumns, true),
-                              buildTransactionRows(widget.existingColumns, sortedByTimestampCustomTxns, true),
-                            ],
-                          ),
+      child: LargeTitlePage(
+        title: "Custom Transactions",
+        actions: [
+          if (customTransactions.isNotEmpty)
+            TextButton(onPressed: _handleDeleteAllTransactions, child: Text('Delete All', style: TextStyle(color: T.red))),
+        ],
+        bottomBar: BottomActionBar(children: [
+          PrimaryButton('Add Transaction', icon: CupertinoIcons.plus, onPressed: _handleAddTransaction),
+        ]),
+        slivers: [
+          if (sorted.isEmpty)
+            const SliverToBoxAdapter(
+              child: EmptyState(
+                icon: CupertinoIcons.square_stack_3d_up,
+                title: 'No custom transactions',
+                message: 'Add cash payments, missing entries or anything else to this chart.',
+              ),
+            )
+          else
+            SliverToBoxAdapter(
+              child: Section(
+                footer: 'Swipe left to delete.',
+                dividerIndent: 60,
+                children: [
+                  for (final t in sorted)
+                    Dismissible(
+                      key: ObjectKey(t),
+                      direction: DismissDirection.endToStart,
+                      confirmDismiss: (_) async {
+                        await _handleDeleteTransaction(t);
+                        return false;
+                      },
+                      background: Container(
+                        color: T.red,
+                        alignment: Alignment.centerRight,
+                        padding: const EdgeInsets.only(right: 20),
+                        child: const Icon(CupertinoIcons.delete, color: Colors.white),
+                      ),
+                      child: Tile(
+                        leading: IconBadge(
+                          '${t['Type']}'.toLowerCase() == 'credit' ? CupertinoIcons.arrow_down_left : CupertinoIcons.arrow_up_right,
+                          T.forType('${t['Type'] ?? ''}'),
+                        ),
+                        title: [
+                          if ((t['Merchant'] ?? '').toString().isNotEmpty && t['Merchant'] != 'N/A') '${t['Merchant']}' else '${t['Type'] ?? ''}',
+                        ].first,
+                        subtitle: [
+                          _cellText(t, 'Timestamp'),
+                          '${t['Type'] ?? ''}',
+                          for (final c in extraCols)
+                            if ((t[c] ?? '').toString().isNotEmpty && t[c].toString() != 'N/A' && c != 'Merchant') '$c: ${t[c]}',
+                        ].where((s) => s.isNotEmpty).join(' · '),
+                        subtitleLines: 3,
+                        value: _cellText(t, 'Value'),
+                        trailing: GestureDetector(
+                          onTap: () => _handleDeleteTransaction(t),
+                          child: Icon(CupertinoIcons.minus_circle_fill, color: T.red, size: 22),
                         ),
                       ),
                     ),
-                    Positioned(
-                      top: 0,
-                      bottom: 0,
-                      right: 0,
-                      width: deleteColumnWidth,
-                      child: Column(
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 20.0),
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: Colors.black,
-                                border: Border(
-                                  bottom:
-                                      BorderSide(color: Colors.grey.shade300),
-                                  top: BorderSide(color: Colors.grey.shade300),
-                                ),
-                              ),
-                              width: deleteColumnWidth,
-                              height: fixedHeaderHeight,
-                              alignment: Alignment.center,
-                              padding: EdgeInsets.all(8.0),
-                            ),
-                          ),
-                          Expanded(
-                            child: ListView.builder(
-                              itemCount: customTransactions.length,
-                              itemBuilder: (context, index) {
-                                return Container(
-                                  width: deleteColumnWidth,
-                                  height: fixedColumnHeight,
-                                  alignment: Alignment.center,
-                                  padding: EdgeInsets.all(8.0),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black,
-                                  ),
-                                  child: IconButton(
-                                    icon: Icon(Icons.delete),
-                                    onPressed: () => _handleDeleteTransaction(index),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-        bottomNavigationBar: Padding(
-          padding: const EdgeInsets.all(8.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: _handleDeleteAllTransactions,
-                    style: TextButton.styleFrom(
-                      foregroundColor: Colors.blue,
-                      backgroundColor: Colors.transparent,
-                    ),
-                    child: Text("Delete All"),
-                  ),
                 ],
               ),
-              SizedBox(height: 8),
-              ElevatedButton(
-                onPressed: _handleAddTransaction,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.grey[400],
-                  foregroundColor: Colors.grey[800],
-                  padding: EdgeInsets.symmetric(vertical: 16),
-                  textStyle: TextStyle(fontSize: 20),
-                  minimumSize: Size(double.infinity, 50),
-                ),
-                child: Text("Add"),
-              ),
-            ],
-          ),
-        ),
+            ),
+        ],
       ),
     );
   }
@@ -2843,16 +1999,11 @@ class AddCustomTransactionScreen extends StatefulWidget {
   final List<String> existingColumns;
   const AddCustomTransactionScreen({super.key, required this.existingColumns});
   @override
-  _AddCustomTransactionScreenState createState() =>
-      _AddCustomTransactionScreenState();
+  State<AddCustomTransactionScreen> createState() => _AddCustomTransactionScreenState();
 }
 
-class _AddCustomTransactionScreenState
-    extends State<AddCustomTransactionScreen> {
+class _AddCustomTransactionScreenState extends State<AddCustomTransactionScreen> {
   final _formKey = GlobalKey<FormState>();
-  final TextEditingController _timestampController = TextEditingController();
-  final TextEditingController _typeController = TextEditingController();
-  final TextEditingController _valueController = TextEditingController();
   late Map<String, TextEditingController> controllers;
   final Map<String, FocusNode> focusNodes = {};
 
@@ -2868,9 +2019,6 @@ class _AddCustomTransactionScreenState
 
   @override
   void dispose() {
-    _timestampController.dispose();
-    _typeController.dispose();
-    _valueController.dispose();
     focusNodes.forEach((key, node) => node.dispose());
     controllers.forEach((key, controller) => controller.dispose());
     super.dispose();
@@ -2880,15 +2028,14 @@ class _AddCustomTransactionScreenState
     DateTime? selected = await DateTimeHelper.selectDateTime(context);
     if (selected != null) {
       controllers[col]!.text = selected.toIso8601String();
-
-      // Move focus to the next field
       final index = widget.existingColumns.indexOf(col);
       if (index < widget.existingColumns.length - 1) {
         final nextCol = widget.existingColumns[index + 1];
         focusNodes[nextCol]?.requestFocus();
-      } else {
+      } else if (mounted) {
         FocusScope.of(context).unfocus();
       }
+      setState(() {});
     }
   }
 
@@ -2898,8 +2045,7 @@ class _AddCustomTransactionScreenState
       for (var col in widget.existingColumns) {
         if (col == "Timestamp") {
           DateTime parsedTimestamp = DateTime.parse(controllers[col]!.text);
-          newTransaction[col] =
-              DateFormat('d MMM yyyy, HH:mm').format(parsedTimestamp);
+          newTransaction[col] = DateFormat('d MMM yyyy, HH:mm').format(parsedTimestamp);
           newTransaction['rawDate'] = parsedTimestamp;
         } else if (col == "Value") {
           newTransaction[col] = double.parse(controllers[col]!.text);
@@ -2912,121 +2058,99 @@ class _AddCustomTransactionScreenState
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return WillPopScope(
-        onWillPop: () async {
-      await AdManager.showExitAdIfNeeded(context);
-      return true;
-    },
-    child: Scaffold(
-      appBar: AppBar(
-          title: Text(
-        "Add Custom Transaction",
-        style: TextStyle(fontWeight: FontWeight.w200, fontSize: 22),
-      )),
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            return SingleChildScrollView(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        ...widget.existingColumns.map((col) {
-                          if (col == "Timestamp") {
-                            return Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(vertical: 8.0),
-                              child: TextFormField(
-                                controller: controllers[col],
-                                readOnly: true,
-                                decoration: InputDecoration(
-                                  labelText: "$col*",
-                                  suffixIcon: Icon(Icons.calendar_today),
-                                ),
-                                onTap: () => _handleTimestampFieldTap(col),
-                                validator: (value) {
-                                  if (value == null || value.isEmpty) {
-                                    return "Select a timestamp";
-                                  }
-                                  try {
-                                    DateTime.parse(value);
-                                  } catch (e) {
-                                    return "Invalid datetime format";
-                                  }
-                                  return null;
-                                },
-                              ),
-                            );
-                          } else {
-                            String labelText = col, hintText = col;
-                            if (col == "Type" || col == "Value") {
-                              labelText += "*";
-                              if (col == "Type") {
-                                hintText =
-                                    "Credit / Debit (or enter custom type)";
-                              }
-                            } else if (col == "Acc Type") {
-                              hintText = "ACCOUNT / CARD";
-                            }
-                            return Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(vertical: 8.0),
-                              child: TextFormField(
-                                controller: controllers[col],
-                                focusNode: focusNodes[col],
-                                textInputAction: TextInputAction.next,
-                                onFieldSubmitted: (_) {
-                                  final index =
-                                      widget.existingColumns.indexOf(col);
-                                  if (index <
-                                      widget.existingColumns.length - 1) {
-                                    final nextCol =
-                                        widget.existingColumns[index + 1];
-                                    focusNodes[nextCol]
-                                        ?.requestFocus();
-                                  } else {
-                                    FocusScope.of(context).unfocus();
-                                  }
-                                },
-                                decoration: InputDecoration(
-                                    labelText: labelText, hintText: hintText),
-                              ),
-                            );
-                          }
-                        }),
-                        SizedBox(height: 80),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-
-            );
+  Widget _field(String col) {
+    if (col == "Timestamp") {
+      final txt = controllers[col]!.text;
+      final dt = DateTime.tryParse(txt);
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+        child: TextFormField(
+          controller: controllers[col],
+          readOnly: true,
+          style: TextStyle(color: T.label),
+          decoration: InputDecoration(
+            labelText: "Date & time*",
+            hintText: 'Tap to pick',
+            helperText: dt == null ? null : DateFormat('EEE, d MMM yyyy · HH:mm').format(dt),
+            suffixIcon: Icon(CupertinoIcons.calendar, color: T.tint),
+          ),
+          onTap: () => _handleTimestampFieldTap(col),
+          validator: (value) {
+            if (value == null || value.isEmpty) return "Select a timestamp";
+            try {
+              DateTime.parse(value);
+            } catch (e) {
+              return "Invalid datetime format";
+            }
+            return null;
           },
         ),
-      ),
-      bottomNavigationBar: Padding(
-        padding: const EdgeInsets.all(8.0),
-        child: ElevatedButton(
-          onPressed: _handleSubmit,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.grey[400],
-            foregroundColor: Colors.grey[800],
-            padding: EdgeInsets.symmetric(vertical: 16),
-            textStyle: TextStyle(fontSize: 20),
-            minimumSize: Size(double.infinity, 50),
+      );
+    }
+    String labelText = col, hintText = col;
+    TextInputType? kb;
+    if (col == "Type" || col == "Value") {
+      labelText += "*";
+      if (col == "Type") hintText = "Credit / Debit (or enter custom type)";
+      if (col == "Value") kb = const TextInputType.numberWithOptions(decimal: true);
+    } else if (col == "Acc Type") {
+      hintText = "ACCOUNT / CARD";
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        TextFormField(
+          controller: controllers[col],
+          focusNode: focusNodes[col],
+          keyboardType: kb,
+          style: TextStyle(color: T.label),
+          textInputAction: TextInputAction.next,
+          onFieldSubmitted: (_) {
+            final index = widget.existingColumns.indexOf(col);
+            if (index < widget.existingColumns.length - 1) {
+              final nextCol = widget.existingColumns[index + 1];
+              focusNodes[nextCol]?.requestFocus();
+            } else {
+              FocusScope.of(context).unfocus();
+            }
+          },
+          validator: col == "Value"
+              ? (v) => (v == null || double.tryParse(v.trim()) == null) ? 'Enter a number' : null
+              : null,
+          decoration: InputDecoration(labelText: labelText, hintText: hintText),
+        ),
+        if (col == "Type")
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Wrap(spacing: 8, children: [
+              for (final t in const ['Debit', 'Credit'])
+                Chip2(t,
+                    selected: controllers[col]!.text == t,
+                    color: T.forType(t),
+                    onTap: () => setState(() => controllers[col]!.text = t)),
+            ]),
           ),
-          child: Text("Submit"),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AdBackScope(
+      child: IosPage(
+        title: "New Transaction",
+        bottomBar: BottomActionBar(children: [PrimaryButton('Save', icon: CupertinoIcons.checkmark_alt, onPressed: _handleSubmit)]),
+        body: Form(
+          key: _formKey,
+          child: ListView(
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.only(top: 8, bottom: 24),
+            children: [
+              Section(children: [for (final col in widget.existingColumns) _field(col)]),
+            ],
+          ),
         ),
       ),
-    ),
     );
   }
 }
@@ -3038,7 +2162,6 @@ class RecurringTransactionsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-
     List<Map<String, dynamic>> sortedByValueRecurringTxns = List.from(recurringTxns)
       ..sort((a, b) {
         final aValue = a['Value'] ?? 0;
@@ -3046,66 +2169,43 @@ class RecurringTransactionsScreen extends StatelessWidget {
         return (bValue as num).compareTo(aValue as num); // descending
       });
 
-    List<String> columns = ["Recurring", "Type", "Value", "Merchant"];
-    return Scaffold(
-      appBar: AppBar(title: const Text("Recurring Transactions", style: TextStyle(fontWeight: FontWeight.w200, fontSize: 22),)),
-
-
-
-
-
-
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          return SingleChildScrollView(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: constraints.maxHeight),
-              child: Stack(
-                children: [
-                  Scrollbar(
-                    thickness: 1,
-
-                    thumbVisibility:
-                        true,
-                    trackVisibility:
-                        true,
-
-
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Column(
-          children: [
-          buildTransactionHeader(columns, false),
-          buildTransactionRows(columns, sortedByValueRecurringTxns, false)
-          ],
+    return LargeTitlePage(
+      title: "Recurring",
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+            child: Text('Same amount, same merchant, 3 or more times.', style: TS.subhead.copyWith(color: T.label2)),
+          ),
         ),
-      ),
-
-    ),],),),);})
-
-
-
-
+        SliverToBoxAdapter(
+          child: Section(
+            dividerIndent: 60,
+            children: [
+              for (final t in sortedByValueRecurringTxns)
+                Tile(
+                  leading: IconBadge(CupertinoIcons.repeat, T.forType('${t['Type']}')),
+                  title: '${t['Merchant'] ?? ''}'.isEmpty ? '${t['Type']}' : '${t['Merchant']}',
+                  subtitle: '${t['Recurring']} · ${t['Type']}',
+                  value: '${getPrimaryCurrencySymbol()}${t['Value']}',
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
 
-
 class SetMerchantCategoryScreen extends StatefulWidget {
-
   final String merchantName;
-  const SetMerchantCategoryScreen({
-    super.key,
-    required this.merchantName,
-  });
+  const SetMerchantCategoryScreen({super.key, required this.merchantName});
 
   @override
-  _SetMerchantCategoryScreenState createState() => _SetMerchantCategoryScreenState();
+  State<SetMerchantCategoryScreen> createState() => _SetMerchantCategoryScreenState();
 }
 
-
 class _SetMerchantCategoryScreenState extends State<SetMerchantCategoryScreen> {
-  final box = GetStorage();
   Map<String, String> customMerchantCategories = {};
   String selectedMerchantCategory = "";
 
@@ -3114,8 +2214,6 @@ class _SetMerchantCategoryScreenState extends State<SetMerchantCategoryScreen> {
   @override
   void initState() {
     super.initState();
-
-    // Get currency from storage or default to system locale
     customMerchantCategories = CustomMerchantCategoryStorage.load();
     if (!customMerchantCategories.containsKey(widget.merchantName.trim())) {
       selectedMerchantCategory = "N/A";
@@ -3126,103 +2224,52 @@ class _SetMerchantCategoryScreenState extends State<SetMerchantCategoryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          "Category for ${widget.merchantName}",
-          style: TextStyle(
-            fontWeight: FontWeight.w200,
-            fontSize: 22,
+    return LargeTitlePage(
+      title: "Category",
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+            child: Text('For "${widget.merchantName}". Used in the chart and by Ask AI.',
+                style: TS.subhead.copyWith(color: T.label2)),
           ),
         ),
-      ),
-      body: ListView.builder(
-        itemCount: categories.length,
-        itemBuilder: (context, index) {
-          final category = categories[index];
-          final isSelected = category == selectedMerchantCategory;
-
-          return ListTile(
-            title: category != "N/A"? Text("$category") : Text("$category (or Auto-Detected)"),
-            trailing: isSelected ? Icon(Icons.check, color: Colors.green) : null,
-            onTap: () {
-              setState(() {
-                selectedMerchantCategory = category;
-              });
-              customMerchantCategories[widget.merchantName.trim()] = selectedMerchantCategory;
-              CustomMerchantCategoryStorage.save(customMerchantCategories);
-              Navigator.pop(context, true); // Return after selection
-            },
-          );
-        },
-      ),
+        SliverToBoxAdapter(
+          child: Section(
+            dividerIndent: 60,
+            children: [
+              for (final category in categories)
+                Tile(
+                  leading: IconBadge(
+                      category == "N/A" ? CupertinoIcons.wand_stars : T.iconForCategory(category),
+                      category == "N/A" ? T.gray : T.forCategory(category)),
+                  title: category != "N/A" ? category : "Auto-detect",
+                  subtitle: category == "N/A" ? "Let the app pick from the merchant name" : null,
+                  trailing: category == selectedMerchantCategory
+                      ? Icon(CupertinoIcons.checkmark_alt, color: T.tint, size: 22)
+                      : null,
+                  onTap: () {
+                    setState(() => selectedMerchantCategory = category);
+                    customMerchantCategories[widget.merchantName.trim()] = selectedMerchantCategory;
+                    CustomMerchantCategoryStorage.save(customMerchantCategories);
+                    Navigator.pop(context, true);
+                  },
+                ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
 
-
-
-
-/// GUI helpers for CustomCategoriesScreen:
-
-final List<String> allCategories = [
-  "N/A",
-  "Miscellaneous",
-  "Food & Dining",
-  "Travel",
-  "Bills & Utilities",
-  "Shopping & Groceries",
-  "Leisure & Entertainment",
-  "Medical",
-  "Personal Care",
-  "Investments",
-  "Insurance",
-  "Education",
-  "Rent",
-  "Taxes",
-  "Salary",
-  "Sales",
-  "Coupons",
-  "Donations"
-];
-
-/// For displaying the added custom categories
-Widget buildCategoryRows(List<String> columns, List<String> categories) {
-  return Column(
-    children: categories.map((category) {
-      var label = category?.toString();
-      return Row(
-        children: [
-          Container(
-            width: 350.0,
-            height: 80.0,
-            alignment: Alignment.centerLeft,
-            padding: EdgeInsets.all(24.0),
-            child: Text(
-              label ?? '',
-              style: TextStyle(fontSize: 16, color: Colors.grey.shade300),
-              textAlign: TextAlign.center,
-            ),
-          ),
-        ],
-      );
-    }).toList(),
-  );
-}
-
-
 class CustomCategoriesScreen extends StatefulWidget {
   final String chartName;
   final List<String> existingColumns;
-  const CustomCategoriesScreen({
-    super.key,
-    required this.chartName,
-    required this.existingColumns,
-  });
+  const CustomCategoriesScreen({super.key, required this.chartName, required this.existingColumns});
 
   @override
-  _CustomCategoriesScreenState createState() =>
-      _CustomCategoriesScreenState();
+  State<CustomCategoriesScreen> createState() => _CustomCategoriesScreenState();
 }
 
 class _CustomCategoriesScreenState extends State<CustomCategoriesScreen> {
@@ -3234,222 +2281,81 @@ class _CustomCategoriesScreenState extends State<CustomCategoriesScreen> {
     customCategories = CustomCategoryStorage.load();
   }
 
-  void _handleDeleteCategory(int index) {
-    showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: Text("Confirm Delete"),
-          content: Text("Are you sure you want to delete this category?"),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(context);
-              },
-              child: Text("Cancel"),
-            ),
-            TextButton(
-              onPressed: () async {
-                Navigator.pop(context);
-                setState(() {
-                  customCategories.removeAt(index);
-                });
-                await CustomCategoryStorage.save(customCategories);
-                //print("Saved1: ${CustomTransactionStorage.load(widget.chartName)}");
-              },
-              child: Text("Delete"),
-            ),
-          ],
-        );
-      },
-    );
+  Future<void> _handleDeleteCategory(String name) async {
+    final ok = await showIosConfirm(context,
+        title: 'Delete "$name"?', message: "Are you sure you want to delete this category?", confirm: "Delete", destructive: true);
+    if (!ok) return;
+    setState(() => customCategories.remove(name));
+    await CustomCategoryStorage.save(customCategories);
   }
 
   Future<void> _handleDeleteAllCategories() async {
-    bool confirm = await showDialog(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: Text("Confirm Delete All"),
-          content:
-          Text("Are you sure you want to delete all custom categories?"),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text("Cancel"),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text("Delete All"),
-            ),
-          ],
-        );
-      },
-    );
-    if (confirm == true) {
-      setState(() {
-        customCategories.clear();
-      });
-      await CustomCategoryStorage.save(customCategories);
-    }
+    final ok = await showIosConfirm(context,
+        title: "Delete all?", message: "Are you sure you want to delete all custom categories?", confirm: "Delete All", destructive: true);
+    if (!ok) return;
+    setState(() => customCategories.clear());
+    await CustomCategoryStorage.save(customCategories);
   }
 
-  void _handleAddCategory() async {
-    TextEditingController nameController = TextEditingController(text: "");
-    String? categoryName = await showDialog<String>(
-      context: context,
-      builder: (context) {
-        return AlertDialog(
-          title: Text("Add Category"),
-          content: TextField(
-            controller: nameController,
-            decoration: InputDecoration(labelText: "Enter a name"),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(null),
-              child: Text("Cancel"),
-            ),
-            TextButton(
-              onPressed: () {
-                Navigator.of(context).pop(nameController.text);
-              },
-              child: Text("Add"),
-            ),
-          ],
-        );
-      },
-    );
+  Future<void> _handleAddCategory() async {
+    final categoryName = (await showIosPrompt(context, title: "Add Category", placeholder: "Enter a name", confirm: "Add"))?.trim();
     if (categoryName != null && categoryName.isNotEmpty) {
-      // Make sure categoryName doesnt already exist
       if (allCategories.contains(categoryName) || customCategories.contains(categoryName)) {
         return;
       }
-      setState(() {
-        customCategories.add(categoryName);
-      });
+      setState(() => customCategories.add(categoryName));
       await CustomCategoryStorage.save(customCategories);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final double fixedColumnHeight = 80.0;
-    final double deleteColumnWidth = 50.0;
-
-    List<String> customCategories = CustomCategoryStorage.load();
-
-    return WillPopScope(
-      onWillPop: () async {
+    return AdBackScope(
+      ads: false,
+      onBack: () async {
         await CustomCategoryStorage.save(customCategories);
-        Navigator.pop(context, true);
         return true;
       },
-      child: Scaffold(
-        appBar: AppBar(
-            title: Text(
-              "Custom Categories",
-              style: TextStyle(fontWeight: FontWeight.w200, fontSize: 22),
-            )),
-        body: LayoutBuilder(
-          builder: (context, constraints) {
-            return SingleChildScrollView(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                child: Stack(
-                  children: [
-                    Scrollbar(
-                      thickness: 1,
-
-                      thumbVisibility:
-                      true,
-                      trackVisibility:
-                      true,
-
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Padding(
-                          padding: EdgeInsets.only(right: deleteColumnWidth),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              buildCategoryRows(widget.existingColumns, customCategories),
-                            ],
+      child: LargeTitlePage(
+        title: "Categories",
+        actions: [
+          if (customCategories.isNotEmpty)
+            TextButton(onPressed: _handleDeleteAllCategories, child: Text('Delete All', style: TextStyle(color: T.red))),
+        ],
+        bottomBar: BottomActionBar(children: [
+          PrimaryButton('Add Category', icon: CupertinoIcons.plus, onPressed: _handleAddCategory),
+        ]),
+        slivers: [
+          SliverToBoxAdapter(
+            child: Section(
+              header: 'Your categories',
+              dividerIndent: 60,
+              children: customCategories.isEmpty
+                  ? [const Tile(title: 'None yet', subtitle: 'Add your own categories, then tap a category in the list view to use them.')]
+                  : [
+                      for (final c in customCategories)
+                        Tile(
+                          leading: IconBadge(CupertinoIcons.tag_fill, T.forType(c)),
+                          title: c,
+                          trailing: GestureDetector(
+                            onTap: () => _handleDeleteCategory(c),
+                            child: Icon(CupertinoIcons.minus_circle_fill, color: T.red, size: 22),
                           ),
                         ),
-                      ),
-                    ),
-                    Positioned(
-                      top: 0,
-                      bottom: 0,
-                      right: 0,
-                      width: deleteColumnWidth,
-                      child: Column(
-                        children: [
-                          Expanded(
-                            child: ListView.builder(
-                              itemCount: customCategories.length,
-                              itemBuilder: (context, index) {
-                                return Container(
-                                  width: deleteColumnWidth,
-                                  height: fixedColumnHeight,
-                                  alignment: Alignment.center,
-                                  padding: EdgeInsets.all(8.0),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black,
-                                  ),
-                                  child: IconButton(
-                                    icon: Icon(Icons.delete),
-                                    onPressed: () => _handleDeleteCategory(index),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-        bottomNavigationBar: Padding(
-          padding: const EdgeInsets.all(8.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: _handleDeleteAllCategories,
-                    style: TextButton.styleFrom(
-                      foregroundColor: Colors.blue,
-                      backgroundColor: Colors.transparent,
-                    ),
-                    child: Text("Delete All"),
-                  ),
-                ],
-              ),
-              SizedBox(height: 8),
-              ElevatedButton(
-                onPressed: _handleAddCategory,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.grey[400],
-                  foregroundColor: Colors.grey[800],
-                  padding: EdgeInsets.symmetric(vertical: 16),
-                  textStyle: TextStyle(fontSize: 20),
-                  minimumSize: Size(double.infinity, 50),
-                ),
-                child: Text("Add"),
-              ),
-            ],
+                    ],
+            ),
           ),
-        ),
+          SliverToBoxAdapter(
+            child: Section(
+              header: 'Built in',
+              dividerIndent: 60,
+              children: [
+                for (final c in allCategories.where((c) => c != 'N/A'))
+                  Tile(leading: IconBadge(T.iconForCategory(c), T.forCategory(c)), title: c),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
