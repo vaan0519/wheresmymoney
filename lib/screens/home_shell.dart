@@ -13,7 +13,7 @@ import '../globals.dart';
 import '../import/table_tools.dart';
 import '../interstitial_ad_manager.dart';
 import '../theme.dart';
-import '../transaction_parser.dart';
+import '../transaction_parser.dart' show TransactionParser;
 import '../ui/ios.dart';
 import '../widgets/time_series_chart.dart';
 import 'ask_tab.dart';
