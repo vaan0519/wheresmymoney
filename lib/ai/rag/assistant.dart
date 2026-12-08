@@ -122,9 +122,13 @@ $facts''';
   }
 
   /// Text of the web pages linked in [text] (tags removed), or null.
-  static Future<String?> _readLinks(String text) async {
+  /// With on-device AI nothing goes online unless the user allows it ([allowOnline]).
+  static Future<String?> _readLinks(String text, Future<bool> Function(List<String> urls)? allowOnline) async {
     final urls = RegExp(r'https?://[^\s<>"]+').allMatches(text).map((m) => m.group(0)!).take(3).toList();
     if (urls.isEmpty) return null;
+    if (!ai.usesCloud && (allowOnline == null || !await allowOnline(urls))) {
+      return '(The user did not allow opening the link, so its page was not read. Say so if the request needs it.)';
+    }
     final b = StringBuffer();
     for (final u in urls) {
       try {
@@ -147,7 +151,8 @@ $facts''';
     return b.toString();
   }
 
-  Future<void> ask(String question, Ledger ledger, {AppControl? control, ImportedFile? attachment}) async {
+  Future<void> ask(String question, Ledger ledger,
+      {AppControl? control, ImportedFile? attachment, Future<bool> Function(List<String> urls)? allowOnline}) async {
     final text = question.trim();
     if ((text.isEmpty && attachment == null) || busy) return;
     busy = true;
@@ -164,7 +169,7 @@ $facts''';
       }
       // Something to do in the app ("add 12.50 lunch at Rewe", "import my statement", a file or a link
       // to turn into a chart)? Plan the steps; the user confirms them with Apply.
-      final links = await _readLinks(text);
+      final links = await _readLinks(text, allowOnline);
       if (control != null && (attachment != null || links != null || AiTools.looksLikeCommand(text))) {
         // Clear commands ("auto categorize", "import my SMS", "save this chart as X", a file
         // to import) need no model: same result with on-device AI and API keys.

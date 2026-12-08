@@ -771,7 +771,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
   Future<bool> _importStockTable(List<List<dynamic>> table0) async {
     {
       var processedTable = await _splitCustomRows(table0);
-      if (!mounted) return;
+      if (!mounted) return false;
       List<String> headers = processedTable.first.map((e) => e.toString()).toList();
       final table = processedTable;
       final importedCSV = await Navigator.push(
@@ -804,7 +804,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
   Future<bool> _importTransactionTable(List<List<dynamic>> table0) async {
     {
       var processedTable = await _splitCustomRows(table0);
-      if (!mounted) return;
+      if (!mounted) return false;
       List<String> headers = processedTable.first.map((e) => e.toString()).toList();
       final table = processedTable;
       final importedCSV = await Navigator.push(

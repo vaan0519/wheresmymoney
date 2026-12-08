@@ -116,8 +116,22 @@ class AskTabState extends State<AskTab> {
     _input.clear();
     final file = _attachment;
     setState(() => _attachment = null);
-    await assistant.ask(q, _ledger, control: widget.control, attachment: file);
+    await assistant.ask(q, _ledger, control: widget.control, attachment: file, allowOnline: _allowOnline);
     HapticFeedback.selectionClick();
+  }
+
+  /// On-device AI keeps everything on the phone: opening a link goes online, so ask first.
+  Future<bool> _allowOnline(List<String> urls) async {
+    if (!mounted) return false;
+    return showIosConfirm(
+      context,
+      title: 'Open the link?',
+      message: 'You use on-device AI, so nothing leaves this phone. To read ${urls.length == 1 ? 'this page' : 'these pages'}, '
+          'the app has to download ${urls.length == 1 ? 'it' : 'them'} from the internet:\n\n${urls.join('\n')}\n\n'
+          'Only the page is downloaded; none of your data is sent.',
+      confirm: 'Open',
+      cancel: 'Don\'t Open',
+    );
   }
 
   /// "+" in the composer: attach a file or a link for the AI to use.
