@@ -147,7 +147,7 @@ class AskTabState extends State<AskTab> {
               controller: _scroll,
               physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
               slivers: [
-                largeNavBar(context, title: 'Ask AI', showBack: false, actions: [
+                largeNavBar(context, title: 'Ask AI', actions: [
                   if (msgs.isNotEmpty)
                     NavIconButton(
                       icon: CupertinoIcons.trash,

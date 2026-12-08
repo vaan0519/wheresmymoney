@@ -16,7 +16,8 @@ import 'howto_screen.dart';
 class SettingsView extends StatefulWidget {
   /// Called after something that changes how the chart looks (currency).
   final VoidCallback? onChanged;
-  const SettingsView({super.key, this.onChanged});
+  final bool showBack;
+  const SettingsView({super.key, this.onChanged, this.showBack = false});
 
   @override
   State<SettingsView> createState() => _SettingsViewState();
@@ -86,7 +87,7 @@ class _SettingsViewState extends State<SettingsView> {
     final cur = allCurrencies.where((c) => c.code == selectedCurrencyCode).firstOrNull;
     return LargeTitlePage(
       title: 'Settings',
-      showBack: false,
+      showBack: widget.showBack,
       slivers: [
         SliverToBoxAdapter(
           child: Section(

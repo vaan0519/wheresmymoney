@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:csv/csv.dart';
@@ -17,8 +18,7 @@ import '../transaction_parser.dart' show TransactionParser;
 import '../ui/ios.dart';
 import '../widgets/time_series_chart.dart';
 import 'ask_tab.dart';
-import 'insights.dart';
-import 'library_tab.dart';
+import 'home_drawer.dart';
 import 'mapper_screens.dart';
 import 'selection_screen.dart';
 import 'settings_screen.dart';
@@ -54,15 +54,12 @@ class _HomeScreenState extends State<HomeScreen> {
   String importSource = "";
 
   // UI state
-  int _tab = 0;
   bool _busy = false;
   String? _busyLabel;
   int _chartVersion = 0;
   Map<String, List<dynamic>>? _chartData; // the same map is handed to the chart until the data changes
   Ledger _ledger = Ledger.empty;
-  InsightsData? _insights;
   bool _hasCustom = false;
-  final _askKey = GlobalKey<AskTabState>();
 
   String get appBarTitle {
     if (importSource == "sms") {
@@ -138,7 +135,6 @@ class _HomeScreenState extends State<HomeScreen> {
       extra: extraData,
       stockMode: selectedSummaryMode == "Stock",
     );
-    _insights = InsightsData.compute(_ledger, DateTime.now());
     _hasCustom = CustomTransactionStorage.load(appBarTitle).isNotEmpty;
   }
 
@@ -389,7 +385,6 @@ class _HomeScreenState extends State<HomeScreen> {
   void _showChart() {
     setState(() {
       _chartChanged();
-      _tab = 0;
     });
   }
 
@@ -862,7 +857,7 @@ class _HomeScreenState extends State<HomeScreen> {
       SheetAction('Open Another Chart', 'charts', icon: CupertinoIcons.square_stack_3d_up),
     ]);
     if (v == 'save') await _handleSaveChart();
-    if (v == 'charts') setState(() => _tab = 2);
+    if (v == 'charts') _scaffoldKey.currentState?.openDrawer();
     if (v == 'export') {
       final rows = csvData == "No data imported." ? "" : csvData;
       if (rows.isEmpty && !_hasCustom) {
@@ -882,39 +877,78 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _ask(String question) {
-    setState(() => _tab = 1);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _askKey.currentState?.ask(question));
+  void _openAsk() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AskTab(
+          ledger: _ledger,
+          chartName: appBarTitle,
+          onOpenCharts: () {
+            Navigator.pop(context);
+            _scaffoldKey.currentState?.openDrawer();
+          },
+        ),
+      ),
+    );
   }
 
+  void _openSettings() => Navigator.push(
+      context, MaterialPageRoute(builder: (_) => SettingsView(onChanged: _currencyChanged, showBack: true)));
+
+  /// Closes the side menu, then runs [action] (the menu's items).
+  void Function() _fromDrawer(FutureOr<void> Function() action) => () {
+        Navigator.pop(context);
+        action();
+      };
+
   // ---------------------------------------------------------------------------
-  // UI
+  // UI: the original layout (one chart screen + side menu), in the iOS style
   // ---------------------------------------------------------------------------
 
-  Future<void> _onBack() async {
-    if (_tab != 0) {
-      setState(() => _tab = 0);
-      return;
-    }
-    await SystemNavigator.pop();
-  }
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
 
-  Widget _overview() {
+  @override
+  Widget build(BuildContext context) {
     final empty = chartDates.isEmpty && !_hasCustom;
-    final d = _insights;
-    return LayoutBuilder(builder: (context, box) {
-      final pad = MediaQuery.of(context).padding;
-      final chartHeight = (box.maxHeight - pad.top - pad.bottom - 72).clamp(470.0, 900.0);
-      return CustomScrollView(
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-        slivers: [
-          largeNavBar(context, title: appBarTitle, showBack: false, actions: [
-            NavIconButton(icon: CupertinoIcons.tray_arrow_down, tooltip: 'Save chart', onPressed: _handleSaveChart),
-            NavIconButton(icon: CupertinoIcons.ellipsis_circle, tooltip: 'More', onPressed: _overviewMenu),
-          ]),
-          const SliverToBoxAdapter(child: SizedBox(height: Gap.s)),
-          if (empty)
-            SliverToBoxAdapter(
+    return Scaffold(
+      key: _scaffoldKey,
+      backgroundColor: T.bg,
+      appBar: CupertinoNavigationBar(
+        automaticallyImplyLeading: false,
+        transitionBetweenRoutes: false,
+        backgroundColor: T.bar,
+        border: Border(bottom: BorderSide(color: T.separator.withValues(alpha: 0.6), width: 0.5)),
+        padding: const EdgeInsetsDirectional.only(start: 4, end: 8),
+        leading: NavIconButton(
+          icon: CupertinoIcons.line_horizontal_3,
+          tooltip: 'Menu',
+          onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+        ),
+        middle: Text(appBarTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          NavIconButton(icon: CupertinoIcons.sparkles, tooltip: 'Ask AI', onPressed: _openAsk),
+          NavIconButton(icon: CupertinoIcons.tray_arrow_down, tooltip: 'Save chart', onPressed: _handleSaveChart),
+          NavIconButton(icon: CupertinoIcons.ellipsis_circle, tooltip: 'More', onPressed: _overviewMenu),
+        ]),
+      ),
+      drawer: HomeDrawer(
+        savedCharts: savedCsvs.keys.toList(),
+        openChart: importSource == "saved" ? selectedSavedCsv : null,
+        onImportSms: _fromDrawer(_handleImportFromSMS),
+        onImportStatement: _fromDrawer(_handleImportStatementCsvFile),
+        onImportCsv: _fromDrawer(_handleImportTransactionCsvFile),
+        onImportStock: _fromDrawer(_handleImportStockPriceCsvFile),
+        onCreate: _fromDrawer(_handleCreateChart),
+        onOpenSaved: (name) => _fromDrawer(() => _handleOpenSavedChart(name))(),
+        onSavedMenu: (name) => _fromDrawer(() => _handleSavedChartMenu(name))(),
+        onAsk: _fromDrawer(_openAsk),
+        onSettings: _fromDrawer(_openSettings),
+      ),
+      body: Stack(children: [
+        if (empty)
+          Center(
+            child: SingleChildScrollView(
               child: EmptyState(
                 icon: CupertinoIcons.chart_pie_fill,
                 title: 'See where your money goes',
@@ -923,134 +957,28 @@ class _HomeScreenState extends State<HomeScreen> {
                   PrimaryButton('Import From SMS', icon: CupertinoIcons.chat_bubble_text_fill, onPressed: _handleImportFromSMS),
                   PrimaryButton('Import Statement File',
                       icon: CupertinoIcons.doc_text_fill, filled: false, onPressed: _handleImportStatementCsvFile),
-                  PrimaryButton('More Options', icon: CupertinoIcons.square_stack_3d_up, filled: false, onPressed: () => setState(() => _tab = 2)),
+                  PrimaryButton('More Options',
+                      icon: CupertinoIcons.line_horizontal_3, filled: false, onPressed: () => _scaffoldKey.currentState?.openDrawer()),
                 ],
               ),
-            )
-          else ...[
-            if (d != null) SliverToBoxAdapter(child: InsightsHeader(d: d, onAsk: _ask)),
-            if (d != null)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 22, 20, 8),
-                  child: Text('CHART', style: TS.sectionHeader),
-                ),
-              ),
-            SliverToBoxAdapter(
-              child: SizedBox(
-                height: chartHeight,
-                child: TimeSeriesChart(
-                  key: ValueKey('chart$_chartVersion|$appBarTitle|$selectedSummaryMode'),
-                  chartName: appBarTitle,
-                  data: _dataForChart(),
-                  summaryMode: selectedSummaryMode,
-                  onChanged: () => setState(_rebuildLedger),
-                ),
+            ),
+          )
+        else
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.only(top: Gap.s),
+              child: TimeSeriesChart(
+                key: ValueKey('chart$_chartVersion|$appBarTitle|$selectedSummaryMode'),
+                chartName: appBarTitle,
+                data: _dataForChart(),
+                summaryMode: selectedSummaryMode,
+                onChanged: () => setState(_rebuildLedger),
               ),
             ),
-          ],
-          SliverToBoxAdapter(child: SizedBox(height: pad.bottom + 16)),
-        ],
-      );
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final tabs = [
-      _overview(),
-      AskTab(
-        key: _askKey,
-        ledger: _ledger,
-        chartName: appBarTitle,
-        onOpenCharts: () => setState(() => _tab = 2),
-      ),
-      LibraryTab(
-        savedCharts: savedCsvs.keys.toList(),
-        openChart: importSource == "saved" ? selectedSavedCsv : null,
-        onImportSms: _handleImportFromSMS,
-        onImportStatement: _handleImportStatementCsvFile,
-        onImportCsv: _handleImportTransactionCsvFile,
-        onImportStock: _handleImportStockPriceCsvFile,
-        onCreate: _handleCreateChart,
-        onOpenSaved: _handleOpenSavedChart,
-        onSavedMenu: _handleSavedChartMenu,
-      ),
-      SettingsView(onChanged: _currencyChanged),
-    ];
-
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _onBack();
-      },
-      child: Scaffold(
-        backgroundColor: T.bg,
-        extendBody: true,
-        body: Stack(children: [
-          IndexedStack(index: _tab, children: tabs),
-          if (_busy) BusyOverlay(label: _busyLabel),
-        ]),
-        bottomNavigationBar: _TabBar(
-          index: _tab,
-          onTap: (i) {
-            if (i == _tab) return;
-            haptic();
-            setState(() => _tab = i);
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _TabBar extends StatelessWidget {
-  final int index;
-  final ValueChanged<int> onTap;
-  const _TabBar({required this.index, required this.onTap});
-
-  static const _items = [
-    (CupertinoIcons.chart_pie, CupertinoIcons.chart_pie_fill, 'Overview'),
-    (CupertinoIcons.sparkles, CupertinoIcons.sparkles, 'Ask AI'),
-    (CupertinoIcons.square_stack_3d_up, CupertinoIcons.square_stack_3d_up_fill, 'Charts'),
-    (CupertinoIcons.gear, CupertinoIcons.gear_solid, 'Settings'),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return Glass(
-      child: Container(
-        decoration: BoxDecoration(border: Border(top: BorderSide(color: T.separator, width: 0.5))),
-        child: SafeArea(
-          top: false,
-          child: SizedBox(
-            height: 54,
-            child: Row(children: [
-              for (var i = 0; i < _items.length; i++)
-                Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => onTap(i),
-                    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                      AnimatedScale(
-                        scale: i == index ? 1.08 : 1,
-                        duration: const Duration(milliseconds: 160),
-                        child: Icon(i == index ? _items[i].$2 : _items[i].$1,
-                            size: 25, color: i == index ? T.tint : T.label2),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(_items[i].$3,
-                          style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: i == index ? FontWeight.w600 : FontWeight.w500,
-                              color: i == index ? T.tint : T.label2)),
-                    ]),
-                  ),
-                ),
-            ]),
           ),
-        ),
-      ),
+        if (_busy) BusyOverlay(label: _busyLabel),
+      ]),
     );
   }
 }
