@@ -1196,9 +1196,30 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     });
   }
 
+  /// Tile selection kept while the pie (single tile) is shown, restored after.
+  Set<String>? _selectionBeforePie;
+
+  bool get _pieShown => _selectedChartView == 'Pie' && _selectedSummaryMode != "Stock";
+
   void _handleChartViewChange(String view) {
     setState(() {
+      final wasPie = _pieShown;
       _selectedChartView = view;
+      if (_pieShown && !wasPie) {
+        // The pie shows one tile at a time: keep Outflow if it's selected, else the first one.
+        _selectionBeforePie = Set.of(_selectedTypes);
+        final all = _types.toSet();
+        final pick = _selectedTypes.firstWhere((t) => t.toLowerCase() == 'debit',
+            orElse: () => _selectedTypes.isNotEmpty
+                ? _selectedTypes.first
+                : all.firstWhere((t) => t.toLowerCase() == 'debit', orElse: () => all.isEmpty ? '' : all.first));
+        _selectedTypes = pick.isEmpty ? {} : {pick};
+        _pieTouched = -1;
+      } else if (!_pieShown && wasPie && _selectionBeforePie != null) {
+        // Back to Line/List: bring back the tiles that were selected before, plus the pie's one.
+        _selectedTypes = {..._selectionBeforePie!, ..._selectedTypes};
+        _selectionBeforePie = null;
+      }
     });
   }
 
@@ -1849,7 +1870,11 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           return Pressable(
             onTap: () {
               setState(() {
-                if (_selectedTypes.contains(type)) {
+                if (_pieShown) {
+                  // Pie: one tile at a time; tapping another switches to it.
+                  _selectedTypes = {type};
+                  _pieTouched = -1;
+                } else if (_selectedTypes.contains(type)) {
                   _selectedTypes.remove(type);
                 } else {
                   _selectedTypes.add(type);
