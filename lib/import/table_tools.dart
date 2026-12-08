@@ -205,7 +205,7 @@ Future<List<List<dynamic>>?> chooseHeaderCandidate(BuildContext context, List<Li
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(color: T.fill, borderRadius: BorderRadius.circular(8)),
-                      child: Text(cell, style: TextStyle(fontSize: 12, color: T.label)),
+                      child: Text(cell, style: TS.caption.copyWith(color: T.label)),
                     ),
                 ],
               ),

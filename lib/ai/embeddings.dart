@@ -5,10 +5,13 @@ import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import 'local_embedder.dart';
+
 /// Turns short texts (merchant names, a question's topic) into vectors with the
 /// user's own API key, so "coffee" can find "Third Wave" or "Blue Tokai" even
 /// when the words don't match. Supported: Gemini, OpenAI, OpenRouter.
 /// Groq and Claude have no embedding API; then search stays keyword-based.
+/// Provider 'local' is the on-device EmbeddingGemma model (nothing leaves the phone).
 class Embedder {
   final String provider;
   final String key;
@@ -17,6 +20,7 @@ class Embedder {
   static const supported = {'gemini', 'openai', 'openrouter'};
 
   String get model => switch (provider) {
+        'local' => 'embeddinggemma-2-270m',
         'gemini' => 'gemini-embedding-001',
         'openai' => 'text-embedding-3-small',
         _ => 'openai/text-embedding-3-small',
@@ -39,6 +43,10 @@ class Embedder {
   }
 
   Future<List<List<double>>?> _call(List<String> texts) async {
+    if (provider == 'local') {
+      final v = await LocalEmbedder.embed(texts);
+      return v == null ? null : [for (final x in v) _norm(x)];
+    }
     try {
       if (provider == 'gemini') {
         final res = await http

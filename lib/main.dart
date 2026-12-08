@@ -23,7 +23,8 @@ Future<void> main() async {
   await GetStorage.init();
   AppTheme.resolve();
 
-  // Identify locale (SMS import is offered first in India).
+  // Currency from where the phone is (unless the user picked one), and the country.
+  await AppCurrency.applyAutomatic();
   isIndia = await isUserInIndia();
 
   // Randomize the banner image once at app start.

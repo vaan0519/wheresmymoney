@@ -87,12 +87,12 @@ class _HowToScreenState extends State<HowToScreen> {
         child: Center(
           child: Container(
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(R.card),
               border: Border.all(color: T.separator),
               boxShadow: T.dark ? null : [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 18, offset: const Offset(0, 6))],
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(R.card),
               child: Image.asset(asset, height: 500, fit: BoxFit.cover, cacheHeight: 1000),
             ),
           ),
@@ -155,12 +155,12 @@ class _HowToScreenState extends State<HowToScreen> {
                               'Import any spreadsheet file in CSV/XLSX format containing stock price data.\n\nYou can view and download historical stock prices from public sources, for example:\n\n'),
                       TextSpan(
                         text: 'https://www.bseindia.com/corporates/List_Scrips.html\n\n',
-                        style: TextStyle(color: T.tint),
+                        style: TS.callout.copyWith(color: T.tint),
                         recognizer: _tap('https://www.bseindia.com/corporates/List_Scrips.html'),
                       ),
                       TextSpan(
                         text: 'https://www.bseindia.com/stock-share-price/infosys-ltd/INFY/500209/\n\n',
-                        style: TextStyle(color: T.tint),
+                        style: TS.callout.copyWith(color: T.tint),
                         recognizer: _tap('https://www.bseindia.com/stock-share-price/infosys-ltd/INFY/500209/'),
                       ),
                       const TextSpan(

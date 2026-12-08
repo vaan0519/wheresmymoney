@@ -340,7 +340,7 @@ class Retriever {
     }
     if (scored.isEmpty) return const [];
     scored.sort((a, b) => b.value.compareTo(a.value));
-    final floor = e.provider == 'gemini' ? 0.62 : 0.40;
+    final floor = switch (e.provider) { 'gemini' => 0.62, 'local' => 0.55, _ => 0.40 };
     final best = scored.first.value;
     return scored.where((s) => s.value >= floor && s.value >= best - 0.07).take(10).map((s) => s.key).toList();
   }

@@ -112,6 +112,29 @@ class _AdBackScopeState extends State<AdBackScope> {
 // Page scaffolds
 // ----------------------------------------------------------------------------
 
+/// The iOS large-title navigation bar (collapses into a frosted bar on scroll).
+/// Used by every page so titles, back buttons and actions look the same.
+Widget largeNavBar(
+  BuildContext context, {
+  required String title,
+  List<Widget> actions = const [],
+  Widget? leading,
+  bool showBack = true,
+}) {
+  final canPop = showBack && (ModalRoute.of(context)?.canPop ?? false);
+  return CupertinoSliverNavigationBar(
+    largeTitle: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+    leading: leading ?? (canPop ? const IosBackButton() : null),
+    automaticallyImplyLeading: false,
+    automaticallyImplyTitle: false,
+    transitionBetweenRoutes: false,
+    backgroundColor: T.bar,
+    border: Border(bottom: BorderSide(color: T.separator.withValues(alpha: 0.6), width: 0.5)),
+    padding: const EdgeInsetsDirectional.only(start: 4, end: 8),
+    trailing: actions.isEmpty ? null : Row(mainAxisSize: MainAxisSize.min, children: actions),
+  );
+}
+
 /// A page with an iOS large title that shrinks into the bar as you scroll.
 class LargeTitlePage extends StatelessWidget {
   final String title;
@@ -137,23 +160,15 @@ class LargeTitlePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final canPop = showBack && (ModalRoute.of(context)?.canPop ?? false);
     final scroll = CustomScrollView(
       controller: controller,
       physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
       slivers: [
-        SliverAppBar.large(
-          backgroundColor: T.bg,
-          surfaceTintColor: Colors.transparent,
-          automaticallyImplyLeading: false,
-          leading: leading ?? (canPop ? const IosBackButton() : null),
-          leadingWidth: canPop && leading == null ? 96 : null,
-          title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-          actions: [...actions, const SizedBox(width: 8)],
-        ),
+        largeNavBar(context, title: title, actions: actions, leading: leading, showBack: showBack),
         if (onRefresh != null) CupertinoSliverRefreshControl(onRefresh: onRefresh),
+        const SliverToBoxAdapter(child: SizedBox(height: Gap.s)),
         ...slivers,
-        SliverToBoxAdapter(child: SizedBox(height: 32 + MediaQuery.of(context).padding.bottom)),
+        SliverToBoxAdapter(child: SizedBox(height: Gap.xxl + MediaQuery.of(context).padding.bottom)),
       ],
     );
     return Scaffold(
@@ -178,12 +193,15 @@ class IosPage extends StatelessWidget {
     final canPop = ModalRoute.of(context)?.canPop ?? false;
     return Scaffold(
       backgroundColor: T.bg,
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
+      appBar: CupertinoNavigationBar(
+        middle: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
         leading: leading ?? (canPop ? const IosBackButton() : null),
-        leadingWidth: leading == null && canPop ? 96 : null,
-        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-        actions: [...actions, const SizedBox(width: 8)],
+        automaticallyImplyLeading: false,
+        transitionBetweenRoutes: false,
+        backgroundColor: T.bar,
+        border: Border(bottom: BorderSide(color: T.separator.withValues(alpha: 0.6), width: 0.5)),
+        padding: const EdgeInsetsDirectional.only(start: 4, end: 8),
+        trailing: actions.isEmpty ? null : Row(mainAxisSize: MainAxisSize.min, children: actions),
       ),
       body: body,
       bottomNavigationBar: bottomBar,
@@ -199,11 +217,12 @@ class IosBackButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return CupertinoButton(
-      padding: const EdgeInsets.only(left: 6),
+      padding: EdgeInsets.zero,
+      minimumSize: const Size(44, 44),
       onPressed: () => Navigator.of(context).maybePop(),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Icon(CupertinoIcons.back, color: T.tint, size: 28),
-        Flexible(child: Text(label, style: TextStyle(color: T.tint, fontSize: 17), overflow: TextOverflow.ellipsis)),
+        Flexible(child: Text(label, style: TS.body.copyWith(color: T.tint), overflow: TextOverflow.ellipsis)),
       ]),
     );
   }
@@ -251,7 +270,7 @@ class Section extends StatelessWidget {
     this.header,
     this.footer,
     required this.children,
-    this.margin = const EdgeInsets.fromLTRB(16, 8, 16, 18),
+    this.margin = const EdgeInsets.fromLTRB(Gap.page, Gap.s, Gap.page, Gap.xl),
     this.dividerIndent = 16,
     this.headerTrailing,
   });
@@ -273,19 +292,19 @@ class Section extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         if (header != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 7),
+            padding: const EdgeInsets.fromLTRB(Gap.l, 0, Gap.l, 7),
             child: Row(children: [
               Expanded(child: Text(header!.toUpperCase(), style: TS.sectionHeader)),
               if (headerTrailing != null) headerTrailing!,
             ]),
           ),
         ClipRRect(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(R.group),
           child: Material(color: T.card, child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: items)),
         ),
         if (footer != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 7, 16, 0),
+            padding: const EdgeInsets.fromLTRB(Gap.l, 7, Gap.l, 0),
             child: Text(footer!, style: TS.footnote),
           ),
       ]),
@@ -457,7 +476,7 @@ class IosCard extends StatelessWidget {
     this.color,
     this.gradient,
     this.onTap,
-    this.radius = 16,
+    this.radius = R.card,
   });
 
   @override
@@ -546,7 +565,7 @@ class PrimaryButton extends StatelessWidget {
         height: 50,
         decoration: BoxDecoration(
           color: filled ? (enabled ? c : T.fill) : c.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(R.group),
         ),
         alignment: Alignment.center,
         child: busy
@@ -559,11 +578,7 @@ class PrimaryButton extends StatelessWidget {
                 Flexible(
                   child: Text(label,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: -0.3,
-                          color: filled ? (enabled ? Colors.white : T.label3) : c)),
+                      style: TS.headline.copyWith(color: filled ? (enabled ? Colors.white : T.label3) : c)),
                 ),
               ]),
       ),
@@ -581,7 +596,7 @@ class BottomActionBar extends StatelessWidget {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+        padding: const EdgeInsets.fromLTRB(Gap.page, Gap.s, Gap.page, Gap.m),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
       ),
     );
@@ -603,7 +618,7 @@ class Chip2 extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: selected ? c : T.card,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(R.pill),
         border: Border.all(color: selected ? c : T.separator, width: 0.8),
       ),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -612,7 +627,7 @@ class Chip2 extends StatelessWidget {
           child: Text(label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: selected ? Colors.white : T.label)),
+              style: TS.subhead.copyWith(fontWeight: FontWeight.w500, color: selected ? Colors.white : T.label)),
         ),
       ]),
     );
@@ -637,7 +652,7 @@ class Segmented<K extends Object> extends StatelessWidget {
       children: {
         for (final e in children.entries)
           e.key: DefaultTextStyle(
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: T.label),
+            style: TS.footnoteStrong.copyWith(color: T.label),
             child: Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: e.value),
           ),
       },
@@ -874,5 +889,59 @@ Future<R?> showIosSheet<R>(BuildContext context, {required WidgetBuilder builder
     builder: (c) => expand
         ? FractionallySizedBox(heightFactor: 0.92, child: builder(c))
         : Padding(padding: EdgeInsets.only(bottom: MediaQuery.of(c).viewInsets.bottom), child: builder(c)),
+  );
+}
+
+/// iOS wheel date (or date + time) picker in a sheet with Cancel / Done.
+Future<DateTime?> showIosDatePicker(
+  BuildContext context, {
+  DateTime? initial,
+  DateTime? min,
+  DateTime? max,
+  bool withTime = false,
+  String title = 'Choose a Date',
+}) {
+  var value = initial ?? DateTime.now();
+  if (min != null && value.isBefore(min)) value = min;
+  if (max != null && value.isAfter(max)) value = max;
+  if (!withTime) value = DateTime(value.year, value.month, value.day);
+  final lo = min == null ? null : (withTime ? min : DateTime(min.year, min.month, min.day));
+  final hi = max == null ? null : (withTime ? max : DateTime(max.year, max.month, max.day, 23, 59));
+  return showModalBottomSheet<DateTime>(
+    context: context,
+    backgroundColor: T.card,
+    showDragHandle: false,
+    useSafeArea: true,
+    builder: (c) => CupertinoTheme(
+      data: AppTheme.cupertino(),
+      child: SafeArea(
+        top: false,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Gap.s, Gap.s, Gap.s, 0),
+            child: Row(children: [
+              CupertinoButton(onPressed: () => Navigator.pop(c), child: Text('Cancel', style: TS.body.copyWith(color: T.tint))),
+              Expanded(child: Text(title, style: TS.headline, textAlign: TextAlign.center)),
+              CupertinoButton(
+                onPressed: () => Navigator.pop(c, value),
+                child: Text('Done', style: TS.headline.copyWith(color: T.tint)),
+              ),
+            ]),
+          ),
+          SizedBox(
+            height: 216,
+            child: CupertinoDatePicker(
+              mode: withTime ? CupertinoDatePickerMode.dateAndTime : CupertinoDatePickerMode.date,
+              initialDateTime: value,
+              minimumDate: lo,
+              maximumDate: hi,
+              use24hFormat: true,
+              onDateTimeChanged: (d) => value = d,
+            ),
+          ),
+          const SizedBox(height: Gap.s),
+        ]),
+      ),
+    ),
   );
 }

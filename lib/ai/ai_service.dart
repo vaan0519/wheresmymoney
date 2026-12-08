@@ -10,6 +10,7 @@ import 'cloud_ai.dart';
 import 'embeddings.dart';
 import 'gemini_ai.dart';
 import 'local_ai.dart';
+import 'local_embedder.dart';
 import 'model_catalog.dart';
 
 enum AiProvider { auto, local, gemini }
@@ -174,15 +175,48 @@ class AiService extends ChangeNotifier {
     return (readyTokens * 4 * 0.5).round().clamp(1800, 9000);
   }
 
-  /// Embeddings for smarter matching: only when answers already go to an API
-  /// (on-device mode never sends anything), the setting is on, and a key
-  /// for a provider with an embedding API is saved.
+  // ---- On-device embedding model (local RAG) ----
+  bool embedderBusy = false;
+  String? embedderError;
+  bool get localEmbedderReady => LocalEmbedder.installed;
+
+  Future<void> downloadEmbedder() async {
+    if (embedderBusy) return;
+    embedderBusy = true;
+    embedderError = null;
+    notifyListeners();
+    try {
+      if (wifiOnly) {
+        final c = await Connectivity().checkConnectivity();
+        if (!c.contains(ConnectivityResult.wifi) && !c.contains(ConnectivityResult.ethernet)) {
+          throw Exception('Waiting for Wi‑Fi (or turn off "Download on Wi‑Fi only").');
+        }
+      }
+      await LocalEmbedder.install();
+    } catch (e) {
+      embedderError = '$e'.replaceFirst('Exception: ', '');
+    } finally {
+      embedderBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> removeEmbedder() async {
+    await LocalEmbedder.forget();
+    notifyListeners();
+  }
+
+  /// Embeddings for smarter (meaning-based) matching of merchants:
+  /// - answers on this phone: the on-device embedding model, if downloaded;
+  /// - answers from an API: that provider's embeddings (Gemini, OpenAI, OpenRouter),
+  ///   else the on-device model.
   Embedder? get embedder {
-    if (!smartSearch || !usesCloud) return null;
+    if (!smartSearch) return null;
+    if (!usesCloud) return LocalEmbedder.installed ? const Embedder('local', '') : null;
     for (final id in [cloud, 'gemini', 'openai', 'openrouter']) {
       if (Embedder.supported.contains(id) && keysOf(id).isNotEmpty) return Embedder(id, keysOf(id).first);
     }
-    return null;
+    return LocalEmbedder.installed ? const Embedder('local', '') : null;
   }
 
   Future<void> setProvider(AiProvider p) async {

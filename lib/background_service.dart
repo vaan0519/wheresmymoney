@@ -24,10 +24,10 @@ void onStart(ServiceInstance service) async {
       final currencySymbol = getPrimaryCurrencySymbol();
 
       final title = totalToday != 0
-          ? "$currencySymbol. ${totalToday.toStringAsFixed(2)} spent today till now."
+          ? "$currencySymbol${totalToday.toStringAsFixed(2)} spent today till now."
           : "Show me the money!";
       final body = totalYesterday != 0
-          ? "You spent total $currencySymbol. ${totalYesterday.toStringAsFixed(2)} yesterday. Review your transactions today!"
+          ? "You spent total $currencySymbol${totalYesterday.toStringAsFixed(2)} yesterday. Review your transactions today!"
           : "Add and review your transactions today!";
 
       await showInstantNotification(
@@ -74,11 +74,12 @@ Future<double> calculateExpenseForDate(DateTime date) async {
         txnDate.day == date.day &&
         typeStr.toLowerCase() != "credit") {
       final amount = double.tryParse(amountStr.replaceAll(",", ""));
+      if (amount == null) continue;
 
-      //print("amount");
-      //print(amount);
-
-      if (amount != null) total += amount;
+      // SMS can be in another currency: convert with the last known rate (no network here).
+      final from = txn["Currency"] ?? appCurrencyCode();
+      final rate = Rates.cached(from, appCurrencyCode());
+      if (rate != null) total += amount * rate;
     }
   }
 

@@ -1,7 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:get_storage/get_storage.dart';
-import 'package:intl/intl.dart';
 import 'package:local_auth/local_auth.dart';
 
 import '../ai/ai_service.dart';
@@ -10,6 +9,7 @@ import '../globals.dart';
 import '../theme.dart';
 import '../ui/ios.dart';
 import 'ai_settings_screen.dart';
+import 'currency_picker.dart';
 import 'howto_screen.dart';
 
 /// The Settings tab.
@@ -113,14 +113,13 @@ class _SettingsViewState extends State<SettingsView> {
                 icon: CupertinoIcons.money_dollar_circle_fill,
                 iconColor: T.green,
                 title: 'Currency',
-                value: cur == null ? (selectedCurrencyCode ?? '') : '${cur.code} ${cur.symbols.first}',
+                value: '${cur == null ? (selectedCurrencyCode ?? '') : '${cur.code} ${cur.symbols.first}'}${AppCurrency.automatic ? ' · Auto' : ''}',
                 chevron: true,
                 onTap: () async {
                   await Navigator.push(context, MaterialPageRoute(builder: (_) => const SetCurrencyScreen()));
-                  setState(() {
-                    selectedCurrencyCode = box.read('selectedCurrency') ?? NumberFormat.simpleCurrency().currencyName;
-                  });
-                  widget.onChanged?.call();
+                  final before = selectedCurrencyCode;
+                  setState(() => selectedCurrencyCode = appCurrencyCode());
+                  if (before != selectedCurrencyCode) widget.onChanged?.call();
                 },
               ),
               SwitchTile(
@@ -177,76 +176,6 @@ class _SettingsViewState extends State<SettingsView> {
                 subtitle: "A notification at 7:30 PM with today's and yesterday's spending (from SMS)",
                 subtitleLines: 3,
               ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class SetCurrencyScreen extends StatefulWidget {
-  const SetCurrencyScreen({super.key});
-
-  @override
-  State<SetCurrencyScreen> createState() => _SetCurrencyScreenState();
-}
-
-class _SetCurrencyScreenState extends State<SetCurrencyScreen> {
-  final box = GetStorage();
-  String? selectedCurrencyCode;
-  String _filter = '';
-
-  final List<Currency> currencies = List.of(allCurrencies)..sort((a, b) => a.code.compareTo(b.code));
-
-  @override
-  void initState() {
-    super.initState();
-    selectedCurrencyCode = box.read('selectedCurrency') ?? NumberFormat.simpleCurrency().currencyName;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final f = _filter.toLowerCase();
-    final list = currencies
-        .where((c) => f.isEmpty || c.code.toLowerCase().contains(f) || c.symbols.any((s) => s.toLowerCase().contains(f)))
-        .toList();
-    return LargeTitlePage(
-      title: 'Currency',
-      slivers: [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-            child: CupertinoSearchTextField(
-              style: TextStyle(color: T.label),
-              onChanged: (v) => setState(() => _filter = v),
-            ),
-          ),
-        ),
-        SliverToBoxAdapter(
-          child: Section(
-            dividerIndent: 72,
-            children: [
-              for (final currency in list)
-                Tile(
-                  leading: Container(
-                    width: 42,
-                    height: 30,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(color: T.card2, borderRadius: BorderRadius.circular(8)),
-                    child: Text(currency.symbols.first, style: TS.subhead.copyWith(fontWeight: FontWeight.w600)),
-                  ),
-                  title: currency.code,
-                  subtitle: currency.symbols.join('  '),
-                  trailing: currency.code == selectedCurrencyCode
-                      ? Icon(CupertinoIcons.checkmark_alt, color: T.tint, size: 22)
-                      : null,
-                  onTap: () {
-                    setState(() => selectedCurrencyCode = currency.code);
-                    box.write('selectedCurrency', currency.code);
-                    Navigator.pop(context);
-                  },
-                ),
             ],
           ),
         ),

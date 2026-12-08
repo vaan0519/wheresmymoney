@@ -123,7 +123,7 @@ class InsightsHeader extends StatelessWidget {
       IosCard(
         margin: const EdgeInsets.fromLTRB(16, 4, 16, 12),
         padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
-        radius: 22,
+        radius: R.card,
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
@@ -135,7 +135,7 @@ class InsightsHeader extends StatelessWidget {
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
             Text(d.current ? 'Spent this month' : 'Spent in $_monthName',
-                style: TextStyle(color: Colors.white.withValues(alpha: 0.85), fontSize: 15, fontWeight: FontWeight.w500)),
+                style: TS.subhead.copyWith(color: Colors.white.withValues(alpha: 0.85), fontWeight: FontWeight.w500)),
             const Spacer(),
             Icon(CupertinoIcons.sparkles, color: Colors.white.withValues(alpha: 0.85), size: 18),
           ]),
@@ -144,8 +144,7 @@ class InsightsHeader extends StatelessWidget {
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
             child: Text(Money.fmt(d.spent, decimals: 0),
-                style: const TextStyle(
-                    color: Colors.white, fontSize: 40, fontWeight: FontWeight.w700, letterSpacing: -1.2, height: 1.1)),
+                style: TS.heroAmount),
           ),
           const SizedBox(height: 10),
           if (delta != null)
@@ -157,7 +156,7 @@ class InsightsHeader extends StatelessWidget {
                 const SizedBox(width: 5),
                 Text(
                   '${(delta.abs() * 100).round()}% ${less ? 'less' : 'more'} than ${d.current ? 'this time last month' : 'the month before'}',
-                  style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                  style: TS.footnoteStrong.copyWith(color: Colors.white),
                 ),
               ]),
             ),
@@ -295,12 +294,12 @@ class InsightsHeader extends StatelessWidget {
 
   Widget _heroStat(String label, String value) => Expanded(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(label, style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 12)),
+          Text(label, style: TS.caption.copyWith(color: Colors.white.withValues(alpha: 0.75))),
           const SizedBox(height: 2),
           Text(value,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
+              style: TS.money(TS.callout).copyWith(color: Colors.white, fontWeight: FontWeight.w600)),
         ]),
       );
 }

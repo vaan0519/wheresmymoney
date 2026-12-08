@@ -38,7 +38,7 @@ class LibraryTab extends StatelessWidget {
       icon: CupertinoIcons.chat_bubble_text_fill,
       iconColor: T.green,
       title: 'Bank SMS',
-      subtitle: isIndia ? 'Finds your accounts and cards automatically' : 'Works best with Indian bank SMS',
+      subtitle: 'Finds your accounts and cards in bank SMS, in any currency',
       chevron: true,
       onTap: onImportSms,
     );
@@ -67,8 +67,7 @@ class LibraryTab extends StatelessWidget {
       onTap: onImportStock,
     );
 
-    // SMS works in India only, so it goes last elsewhere (as before).
-    final imports = isIndia ? [sms, statement, csv, stock] : [statement, csv, stock, sms];
+    final imports = [sms, statement, csv, stock];
 
     return LargeTitlePage(
       title: 'Charts',
@@ -78,7 +77,7 @@ class LibraryTab extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(R.card),
               child: AspectRatio(
                 aspectRatio: 2.6,
                 child: Image.asset(

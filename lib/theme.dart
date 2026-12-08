@@ -1,3 +1,5 @@
+import 'dart:ui' show FontFeature;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -95,22 +97,63 @@ class T {
       };
 }
 
-/// iOS text sizes (SF Pro sizes, rendered with the platform font).
+/// Spacing scale (points). Pages use [page] side margins everywhere.
+class Gap {
+  static const double xs = 4;
+  static const double s = 8;
+  static const double m = 12;
+  static const double l = 16;
+  static const double xl = 24;
+  static const double xxl = 32;
+  static const double page = 16;
+}
+
+/// Corner radii, used the same way on every screen.
+class R {
+  static const double small = 8; // chips inside rows, icon badges
+  static const double group = 12; // grouped lists, fields
+  static const double card = 18; // cards, the chart
+  static const double sheet = 14;
+  static const double pill = 999;
+}
+
+/// The type scale: iOS sizes set in Inter (the closest open font to SF Pro), with
+/// Inter's size-dependent tracking. Display cut for 20 pt and up, as iOS does.
+/// Amounts use tabular figures so digits line up and don't jump.
 class TS {
-  static TextStyle get largeTitle =>
-      TextStyle(fontSize: 34, fontWeight: FontWeight.w700, letterSpacing: -0.8, color: T.label, height: 1.15);
-  static TextStyle get title1 => TextStyle(fontSize: 28, fontWeight: FontWeight.w700, letterSpacing: -0.6, color: T.label);
-  static TextStyle get title2 => TextStyle(fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: -0.4, color: T.label);
-  static TextStyle get title3 => TextStyle(fontSize: 20, fontWeight: FontWeight.w600, letterSpacing: -0.3, color: T.label);
-  static TextStyle get headline => TextStyle(fontSize: 17, fontWeight: FontWeight.w600, letterSpacing: -0.3, color: T.label);
-  static TextStyle get body => TextStyle(fontSize: 17, fontWeight: FontWeight.w400, letterSpacing: -0.3, color: T.label);
-  static TextStyle get callout => TextStyle(fontSize: 16, fontWeight: FontWeight.w400, letterSpacing: -0.2, color: T.label);
-  static TextStyle get subhead => TextStyle(fontSize: 15, fontWeight: FontWeight.w400, letterSpacing: -0.2, color: T.label);
-  static TextStyle get footnote => TextStyle(fontSize: 13, fontWeight: FontWeight.w400, letterSpacing: -0.1, color: T.label2);
-  static TextStyle get caption => TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: T.label2);
-  static TextStyle get caption2 => TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: T.label2);
-  static TextStyle get sectionHeader =>
-      TextStyle(fontSize: 13, fontWeight: FontWeight.w400, letterSpacing: 0.2, color: T.label2);
+  static const _text = 'Inter';
+  static const _display = 'InterDisplay';
+  static const tabular = [FontFeature.tabularFigures()];
+
+  static TextStyle _t(double size, FontWeight w, double tracking, {double? height, Color? color}) => TextStyle(
+        fontFamily: size >= 20 ? _display : _text,
+        fontSize: size,
+        fontWeight: w,
+        letterSpacing: tracking,
+        height: height,
+        color: color ?? T.label,
+      );
+
+  static TextStyle get largeTitle => _t(34, FontWeight.w700, -0.74, height: 1.15);
+  static TextStyle get title1 => _t(28, FontWeight.w700, -0.59, height: 1.18);
+  static TextStyle get title2 => _t(22, FontWeight.w700, -0.40, height: 1.2);
+  static TextStyle get title3 => _t(20, FontWeight.w600, -0.33, height: 1.25);
+  static TextStyle get headline => _t(17, FontWeight.w600, -0.22, height: 1.3);
+  static TextStyle get body => _t(17, FontWeight.w400, -0.22, height: 1.3);
+  static TextStyle get bodyStrong => _t(17, FontWeight.w500, -0.22, height: 1.3);
+  static TextStyle get callout => _t(16, FontWeight.w400, -0.18, height: 1.35);
+  static TextStyle get subhead => _t(15, FontWeight.w400, -0.13, height: 1.35);
+  static TextStyle get subheadStrong => _t(15, FontWeight.w600, -0.13, height: 1.35);
+  static TextStyle get footnote => _t(13, FontWeight.w400, -0.04, height: 1.35, color: T.label2);
+  static TextStyle get footnoteStrong => _t(13, FontWeight.w600, -0.04, height: 1.35, color: T.label2);
+  static TextStyle get caption => _t(12, FontWeight.w400, 0, height: 1.3, color: T.label2);
+  static TextStyle get caption2 => _t(11, FontWeight.w500, 0.05, height: 1.3, color: T.label2);
+  static TextStyle get sectionHeader => _t(13, FontWeight.w500, 0.1, color: T.label2);
+
+  /// Money: same sizes, tabular digits.
+  static TextStyle money(TextStyle base) => base.copyWith(fontFeatures: tabular);
+  static TextStyle get heroAmount =>
+      _t(40, FontWeight.w800, -1.0, height: 1.1, color: Colors.white).copyWith(fontFeatures: tabular);
 }
 
 class AppTheme {
@@ -163,9 +206,29 @@ class AppTheme {
     if (root != null) mark(root);
   }
 
+  /// Cupertino widgets (nav bars, dialogs, pickers) in the same fonts and colours.
+  static CupertinoThemeData cupertino() => CupertinoThemeData(
+        brightness: T.dark ? Brightness.dark : Brightness.light,
+        primaryColor: T.tint,
+        scaffoldBackgroundColor: T.bg,
+        barBackgroundColor: T.bar,
+        textTheme: CupertinoTextThemeData(
+          primaryColor: T.tint,
+          textStyle: TS.body,
+          actionTextStyle: TS.body.copyWith(color: T.tint),
+          navTitleTextStyle: TS.headline,
+          navLargeTitleTextStyle: TS.largeTitle,
+          navActionTextStyle: TS.body.copyWith(color: T.tint),
+          tabLabelTextStyle: TS.caption2,
+          pickerTextStyle: TS.title3.copyWith(fontWeight: FontWeight.w400),
+          dateTimePickerTextStyle: TS.title3.copyWith(fontWeight: FontWeight.w400),
+        ),
+      );
+
   static ThemeData build() {
     final base = ThemeData(
       useMaterial3: true,
+      fontFamily: 'Inter',
       brightness: T.dark ? Brightness.dark : Brightness.light,
       colorSchemeSeed: T.tint,
     );
@@ -188,19 +251,20 @@ class AppTheme {
       splashFactory: NoSplash.splashFactory,
       highlightColor: T.fill,
       hoverColor: T.fill,
-      textTheme: base.textTheme.apply(bodyColor: T.label, displayColor: T.label).copyWith(
+      textTheme: base.textTheme.apply(fontFamily: 'Inter', bodyColor: T.label, displayColor: T.label).copyWith(
             headlineMedium: TS.largeTitle,
             titleLarge: TS.headline,
+            titleMedium: TS.bodyStrong,
+            bodyLarge: TS.body,
+            bodyMedium: TS.subhead,
+            bodySmall: TS.footnote,
+            labelLarge: TS.subheadStrong,
           ),
       pageTransitionsTheme: const PageTransitionsTheme(builders: {
         TargetPlatform.android: CupertinoPageTransitionsBuilder(),
         TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
       }),
-      cupertinoOverrideTheme: CupertinoThemeData(
-        brightness: T.dark ? Brightness.dark : Brightness.light,
-        primaryColor: T.tint,
-        scaffoldBackgroundColor: T.bg,
-      ),
+      cupertinoOverrideTheme: cupertino(),
       appBarTheme: AppBarTheme(
         backgroundColor: T.bg,
         foregroundColor: T.tint,
@@ -223,7 +287,7 @@ class AppTheme {
       dialogTheme: DialogThemeData(
         backgroundColor: T.card,
         surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(R.card)),
         titleTextStyle: TS.headline,
         contentTextStyle: TS.subhead,
       ),
@@ -255,7 +319,7 @@ class AppTheme {
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: T.tint,
-          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w400, letterSpacing: -0.3),
+          textStyle: TS.body,
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
@@ -264,7 +328,7 @@ class AppTheme {
           foregroundColor: Colors.white,
           minimumSize: const Size(44, 50),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600, letterSpacing: -0.3),
+          textStyle: TS.headline,
         ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
@@ -274,7 +338,7 @@ class AppTheme {
           elevation: 0,
           minimumSize: const Size(44, 50),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+          textStyle: TS.headline,
         ),
       ),
       checkboxTheme: CheckboxThemeData(
@@ -286,7 +350,7 @@ class AppTheme {
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: T.dark ? const Color(0xFF2C2C2E) : const Color(0xFF1C1C1E),
-        contentTextStyle: const TextStyle(color: Colors.white, fontSize: 15),
+        contentTextStyle: TS.subhead.copyWith(color: Colors.white),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
       datePickerTheme: DatePickerThemeData(

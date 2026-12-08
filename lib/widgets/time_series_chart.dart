@@ -17,27 +17,9 @@ export '../data/categories.dart' show allCategories;
 
 /// Helper class for picking date and time in AddCustomTransactionScreen (_handleTimestampFieldTap)
 class DateTimeHelper {
-  static Future<DateTime?> selectDateTime(BuildContext context) async {
-    DateTime? pickedDate = await showDatePicker(
-      context: context,
-      initialDate: DateTime.now(),
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
-    );
-    if (pickedDate == null) return null;
-    TimeOfDay? pickedTime = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.now(),
-    );
-    if (pickedTime == null) return null;
-    return DateTime(
-      pickedDate.year,
-      pickedDate.month,
-      pickedDate.day,
-      pickedTime.hour,
-      pickedTime.minute,
-    );
-  }
+  static Future<DateTime?> selectDateTime(BuildContext context, {DateTime? initial}) =>
+      showIosDatePicker(context, initial: initial, withTime: true, title: 'Date & Time',
+          min: DateTime(2000), max: DateTime(2100));
 }
 
 /// Helper class to store peak dot info for the chart  (_buildOverlayLabels)
@@ -979,11 +961,12 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   // Choose date to display in the chart (based on selected period)
   void _handleOpenDatePicker() async {
-    DateTime? pickedDate = await showDatePicker(
-      context: context,
-      initialDate: _dates[_currentIndex],
-      firstDate: _dates.first,
-      lastDate: _dates.last,
+    DateTime? pickedDate = await showIosDatePicker(
+      context,
+      initial: _dates[_currentIndex],
+      min: _dates.first,
+      max: _dates.last,
+      title: 'Go to Date',
     );
     if (pickedDate == null) return;
     DateTime targetDate;
@@ -1289,7 +1272,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   Widget _lineChart(double yAxisMaxValue) {
     final allDates = _displayDatesByType.values.expand((dates) => dates).toList();
-    final axisStyle = TextStyle(fontSize: 11, color: T.label2);
+    final axisStyle = TS.money(TS.caption2).copyWith(fontWeight: FontWeight.w400);
     return LayoutBuilder(
       builder: (context, constraints) {
         double chartWidth = constraints.maxWidth;
@@ -1480,7 +1463,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                                   final double value = _displayValuesByType[type]![dataIndex];
                                   return LineTooltipItem(
                                     '${_formatTooltipTimestamp(timestamp)}: ${_selectedSummaryMode != "Stock" ? _formatYAxisValue(value, 1) : value}',
-                                    TextStyle(color: _getColorForType(type), fontSize: 14, fontWeight: FontWeight.w700),
+                                    TS.money(TS.subheadStrong).copyWith(color: _getColorForType(type), fontSize: 14),
                                   );
                                 })
                                 .whereType<LineTooltipItem>()
@@ -1508,8 +1491,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     }
     final headers = _getOrderedColumns(csvRows.first).where((header) => header != 'rawDate').toList();
     double widthOf(String h) => ['timestamp', 'type', 'value'].contains(h.toLowerCase()) ? 120 : 170;
-    final headStyle = TextStyle(fontWeight: FontWeight.w600, color: T.label2, fontSize: 13, letterSpacing: 0.2);
-    final cellStyle = TextStyle(color: T.label, fontSize: 15);
+    final headStyle = TS.caption2.copyWith(fontWeight: FontWeight.w600, letterSpacing: 0.4);
+    final cellStyle = TS.money(TS.subhead);
     final rows = csvRows.where((row) => _selectedTypes.contains(row['Type'])).toList();
     return Scrollbar(
       child: SingleChildScrollView(
@@ -1521,7 +1504,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             Container(
               margin: const EdgeInsets.only(top: 6, left: 8, right: 8),
               padding: const EdgeInsets.symmetric(vertical: 10.0, horizontal: 0),
-              decoration: BoxDecoration(color: T.card2, borderRadius: BorderRadius.circular(10)),
+              decoration: BoxDecoration(color: T.card2, borderRadius: BorderRadius.circular(R.group)),
               child: Row(
                 children: headers
                     .map((header) => Container(
@@ -1669,8 +1652,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           final name = type.toLowerCase() == "debit" ? "Outflow" : (type.toLowerCase() == "credit" ? "Income" : type);
 
           Widget stat(String label, String value) => Row(children: [
-                Expanded(child: Text(label, style: TextStyle(fontSize: 11, color: T.label2), maxLines: 1)),
-                Text(value, style: TextStyle(fontSize: 12, color: T.label, fontWeight: FontWeight.w600)),
+                Expanded(child: Text(label, style: TS.caption2.copyWith(fontWeight: FontWeight.w400), maxLines: 1)),
+                Text(value, style: TS.money(TS.caption).copyWith(color: T.label, fontWeight: FontWeight.w600)),
               ]);
 
           return Pressable(
@@ -1689,7 +1672,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
               decoration: BoxDecoration(
                 color: selected ? c.withValues(alpha: T.dark ? 0.16 : 0.10) : T.card2,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(R.group),
                 border: Border.all(color: selected ? c.withValues(alpha: 0.7) : Colors.transparent, width: 1.2),
               ),
               child: Column(
@@ -1706,7 +1689,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                       child: Text(name,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: selected ? c : T.label2)),
+                          style: TS.subheadStrong.copyWith(fontSize: 14, color: selected ? c : T.label2)),
                     ),
                   ]),
                   const Spacer(),
@@ -1717,10 +1700,10 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                       stock
                           ? '${_formatYAxisValue(change, 1)} (${_formatYAxisValue(percentChange, 1)}%)'
                           : '${getPrimaryCurrencySymbol()}${_formatYAxisValue(sum, 1)}',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: T.label, letterSpacing: -0.3),
+                      style: TS.money(TS.headline).copyWith(fontSize: 19, fontWeight: FontWeight.w700),
                     ),
                   ),
-                  Text(labels[stock ? 'change' : 'total']!.replaceAll(':', ''), style: TextStyle(fontSize: 11, color: T.label2)),
+                  Text(labels[stock ? 'change' : 'total']!.replaceAll(':', ''), style: TS.caption2.copyWith(fontWeight: FontWeight.w400)),
                   const SizedBox(height: 4),
                   stat(labels[stock ? 'high' : 'max']!.replaceAll(':', ''), stock ? max.toString() : _formatYAxisValue(max, 1)),
                   stat(labels[stock ? 'low' : 'avg']!.replaceAll(':', ''), stock ? low.toString() : _formatYAxisValue(avg, 1)),
@@ -1762,10 +1745,10 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     return Stack(
       children: [
         Container(
-          margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          margin: const EdgeInsets.fromLTRB(Gap.page, Gap.xs, Gap.page, Gap.s),
           decoration: BoxDecoration(
             color: T.card,
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(R.card),
             boxShadow: T.dark ? null : [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 16, offset: const Offset(0, 4))],
           ),
           child: Column(
@@ -1783,7 +1766,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                             child: Text(chartTitle,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: T.label, letterSpacing: -0.4)),
+                                style: TS.title3),
                           ),
                           const SizedBox(width: 4),
                           Icon(CupertinoIcons.chevron_down, size: 14, color: T.tint),
@@ -1930,7 +1913,7 @@ class _CustomTransactionsScreenState extends State<CustomTransactionsScreen> {
         title: "Custom Transactions",
         actions: [
           if (customTransactions.isNotEmpty)
-            TextButton(onPressed: _handleDeleteAllTransactions, child: Text('Delete All', style: TextStyle(color: T.red))),
+            TextButton(onPressed: _handleDeleteAllTransactions, child: Text('Delete All', style: TS.body.copyWith(color: T.red))),
         ],
         bottomBar: BottomActionBar(children: [
           PrimaryButton('Add Transaction', icon: CupertinoIcons.plus, onPressed: _handleAddTransaction),
@@ -2003,9 +1986,9 @@ class AddCustomTransactionScreen extends StatefulWidget {
 }
 
 class _AddCustomTransactionScreenState extends State<AddCustomTransactionScreen> {
-  final _formKey = GlobalKey<FormState>();
   late Map<String, TextEditingController> controllers;
   final Map<String, FocusNode> focusNodes = {};
+  DateTime? _when;
 
   @override
   void initState() {
@@ -2015,6 +1998,7 @@ class _AddCustomTransactionScreenState extends State<AddCustomTransactionScreen>
       controllers[col] = TextEditingController();
       focusNodes[col] = FocusNode();
     }
+    if (controllers.containsKey("Type")) controllers["Type"]!.text = "Debit";
   }
 
   @override
@@ -2025,113 +2009,121 @@ class _AddCustomTransactionScreenState extends State<AddCustomTransactionScreen>
   }
 
   Future<void> _handleTimestampFieldTap(String col) async {
-    DateTime? selected = await DateTimeHelper.selectDateTime(context);
+    FocusScope.of(context).unfocus();
+    DateTime? selected = await DateTimeHelper.selectDateTime(context, initial: _when ?? DateTime.now());
     if (selected != null) {
-      controllers[col]!.text = selected.toIso8601String();
-      final index = widget.existingColumns.indexOf(col);
-      if (index < widget.existingColumns.length - 1) {
-        final nextCol = widget.existingColumns[index + 1];
-        focusNodes[nextCol]?.requestFocus();
-      } else if (mounted) {
-        FocusScope.of(context).unfocus();
-      }
-      setState(() {});
+      setState(() {
+        _when = selected;
+        controllers[col]!.text = selected.toIso8601String();
+      });
     }
   }
 
   void _handleSubmit() {
-    if (_formKey.currentState!.validate()) {
-      Map<String, dynamic> newTransaction = {};
-      for (var col in widget.existingColumns) {
-        if (col == "Timestamp") {
-          DateTime parsedTimestamp = DateTime.parse(controllers[col]!.text);
-          newTransaction[col] = DateFormat('d MMM yyyy, HH:mm').format(parsedTimestamp);
-          newTransaction['rawDate'] = parsedTimestamp;
-        } else if (col == "Value") {
-          newTransaction[col] = double.parse(controllers[col]!.text);
-        } else {
-          newTransaction[col] = controllers[col]!.text;
-        }
-      }
-      newTransaction['Source'] = 'custom';
-      Navigator.pop(context, newTransaction);
+    final problems = <String>[];
+    for (var col in widget.existingColumns) {
+      final v = controllers[col]!.text.trim();
+      if (col == "Timestamp" && DateTime.tryParse(v) == null) problems.add("Choose the date and time.");
+      if (col == "Value" && double.tryParse(v.replaceAll(',', '.')) == null) problems.add("Enter the amount as a number.");
+      if (col == "Type" && v.isEmpty) problems.add("Choose or enter a type.");
     }
+    if (problems.isNotEmpty) {
+      showIosAlert(context, title: "Almost there", message: problems.join("\n"));
+      return;
+    }
+    Map<String, dynamic> newTransaction = {};
+    for (var col in widget.existingColumns) {
+      if (col == "Timestamp") {
+        DateTime parsedTimestamp = DateTime.parse(controllers[col]!.text);
+        newTransaction[col] = DateFormat('d MMM yyyy, HH:mm').format(parsedTimestamp);
+        newTransaction['rawDate'] = parsedTimestamp;
+      } else if (col == "Value") {
+        newTransaction[col] = double.parse(controllers[col]!.text.trim().replaceAll(',', '.'));
+      } else {
+        newTransaction[col] = controllers[col]!.text;
+      }
+    }
+    newTransaction['Source'] = 'custom';
+    Navigator.pop(context, newTransaction);
+  }
+
+  Widget _row(String label, Widget field) => ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Gap.l, vertical: 6),
+          child: Row(children: [
+            SizedBox(width: 108, child: Text(label, style: TS.body)),
+            Expanded(child: field),
+          ]),
+        ),
+      );
+
+  Widget _text(String col, {String? hint, TextInputType? kb, bool money = false}) {
+    final index = widget.existingColumns.indexOf(col);
+    return CupertinoTextField(
+      controller: controllers[col],
+      focusNode: focusNodes[col],
+      keyboardType: kb,
+      textAlign: TextAlign.end,
+      placeholder: hint ?? col,
+      style: money ? TS.money(TS.body) : TS.body,
+      placeholderStyle: TS.body.copyWith(color: T.label3),
+      decoration: const BoxDecoration(),
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      textInputAction: index < widget.existingColumns.length - 1 ? TextInputAction.next : TextInputAction.done,
+      onSubmitted: (_) {
+        if (index < widget.existingColumns.length - 1) {
+          focusNodes[widget.existingColumns[index + 1]]?.requestFocus();
+        } else {
+          FocusScope.of(context).unfocus();
+        }
+      },
+    );
   }
 
   Widget _field(String col) {
     if (col == "Timestamp") {
-      final txt = controllers[col]!.text;
-      final dt = DateTime.tryParse(txt);
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-        child: TextFormField(
-          controller: controllers[col],
-          readOnly: true,
-          style: TextStyle(color: T.label),
-          decoration: InputDecoration(
-            labelText: "Date & time*",
-            hintText: 'Tap to pick',
-            helperText: dt == null ? null : DateFormat('EEE, d MMM yyyy · HH:mm').format(dt),
-            suffixIcon: Icon(CupertinoIcons.calendar, color: T.tint),
+      return InkWell(
+        onTap: () => _handleTimestampFieldTap(col),
+        child: _row(
+          "Date",
+          Align(
+            alignment: Alignment.centerRight,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(color: T.fill, borderRadius: BorderRadius.circular(R.small)),
+              child: Text(
+                _when == null ? "Choose" : DateFormat('d MMM yyyy  HH:mm').format(_when!),
+                style: TS.body.copyWith(color: _when == null ? T.tint : T.label),
+              ),
+            ),
           ),
-          onTap: () => _handleTimestampFieldTap(col),
-          validator: (value) {
-            if (value == null || value.isEmpty) return "Select a timestamp";
-            try {
-              DateTime.parse(value);
-            } catch (e) {
-              return "Invalid datetime format";
-            }
-            return null;
-          },
         ),
       );
     }
-    String labelText = col, hintText = col;
-    TextInputType? kb;
-    if (col == "Type" || col == "Value") {
-      labelText += "*";
-      if (col == "Type") hintText = "Credit / Debit (or enter custom type)";
-      if (col == "Value") kb = const TextInputType.numberWithOptions(decimal: true);
-    } else if (col == "Acc Type") {
-      hintText = "ACCOUNT / CARD";
-    }
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        TextFormField(
-          controller: controllers[col],
-          focusNode: focusNodes[col],
-          keyboardType: kb,
-          style: TextStyle(color: T.label),
-          textInputAction: TextInputAction.next,
-          onFieldSubmitted: (_) {
-            final index = widget.existingColumns.indexOf(col);
-            if (index < widget.existingColumns.length - 1) {
-              final nextCol = widget.existingColumns[index + 1];
-              focusNodes[nextCol]?.requestFocus();
-            } else {
-              FocusScope.of(context).unfocus();
-            }
-          },
-          validator: col == "Value"
-              ? (v) => (v == null || double.tryParse(v.trim()) == null) ? 'Enter a number' : null
-              : null,
-          decoration: InputDecoration(labelText: labelText, hintText: hintText),
-        ),
-        if (col == "Type")
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Wrap(spacing: 8, children: [
-              for (final t in const ['Debit', 'Credit'])
-                Chip2(t,
-                    selected: controllers[col]!.text == t,
-                    color: T.forType(t),
-                    onTap: () => setState(() => controllers[col]!.text = t)),
-            ]),
+    if (col == "Type") {
+      final v = controllers[col]!.text;
+      final preset = v == "Debit" || v == "Credit";
+      return Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(Gap.l, Gap.m, Gap.l, Gap.s),
+          child: SizedBox(
+            width: double.infinity,
+            child: Segmented<String>(
+              value: preset ? v : "Other",
+              children: const {"Debit": Text("Money out"), "Credit": Text("Money in"), "Other": Text("Other")},
+              onChanged: (k) => setState(() => controllers[col]!.text = k == "Other" ? "" : k),
+            ),
           ),
-      ]),
-    );
+        ),
+        if (!preset) _row("Type", _text(col, hint: "e.g. a stock name")),
+      ]);
+    }
+    if (col == "Value") {
+      return _row("Amount", _text(col, hint: "0.00", kb: const TextInputType.numberWithOptions(decimal: true), money: true));
+    }
+    if (col == "Acc Type") return _row(col, _text(col, hint: "ACCOUNT / CARD"));
+    return _row(col, _text(col, hint: "Optional"));
   }
 
   @override
@@ -2139,16 +2131,23 @@ class _AddCustomTransactionScreenState extends State<AddCustomTransactionScreen>
     return AdBackScope(
       child: IosPage(
         title: "New Transaction",
-        bottomBar: BottomActionBar(children: [PrimaryButton('Save', icon: CupertinoIcons.checkmark_alt, onPressed: _handleSubmit)]),
-        body: Form(
-          key: _formKey,
-          child: ListView(
-            physics: const BouncingScrollPhysics(),
-            padding: const EdgeInsets.only(top: 8, bottom: 24),
-            children: [
-              Section(children: [for (final col in widget.existingColumns) _field(col)]),
-            ],
+        actions: [
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: Gap.s),
+            onPressed: _handleSubmit,
+            child: Text("Save", style: TS.headline.copyWith(color: T.tint)),
           ),
+        ],
+        body: ListView(
+          physics: const BouncingScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.only(top: Gap.l, bottom: Gap.xl),
+          children: [
+            Section(
+              footer: "Amounts are in ${getPrimaryCurrencySymbol()}. Extra columns are optional.",
+              children: [for (final col in widget.existingColumns) _field(col)],
+            ),
+          ],
         ),
       ),
     );
@@ -2320,7 +2319,7 @@ class _CustomCategoriesScreenState extends State<CustomCategoriesScreen> {
         title: "Categories",
         actions: [
           if (customCategories.isNotEmpty)
-            TextButton(onPressed: _handleDeleteAllCategories, child: Text('Delete All', style: TextStyle(color: T.red))),
+            TextButton(onPressed: _handleDeleteAllCategories, child: Text('Delete All', style: TS.body.copyWith(color: T.red))),
         ],
         bottomBar: BottomActionBar(children: [
           PrimaryButton('Add Category', icon: CupertinoIcons.plus, onPressed: _handleAddCategory),

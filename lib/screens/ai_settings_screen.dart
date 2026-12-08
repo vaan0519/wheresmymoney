@@ -8,6 +8,7 @@ import '../ai/ai_service.dart';
 import '../ai/cloud_ai.dart';
 import '../ai/embeddings.dart';
 import '../ai/gemini_ai.dart';
+import '../ai/local_embedder.dart';
 import '../ai/model_catalog.dart';
 import '../theme.dart';
 import '../ui/ios.dart';
@@ -57,7 +58,7 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
     return ListenableBuilder(
       listenable: ai,
       builder: (context, _) {
-        final emb = Embedder.supported.contains(ai.cloud) || ['gemini', 'openai', 'openrouter'].any((p) => ai.keysOf(p).isNotEmpty);
+        final emb = ['gemini', 'openai', 'openrouter'].any((p) => ai.keysOf(p).isNotEmpty);
         return LargeTitlePage(
           title: 'Ask AI',
           slivers: [
@@ -103,11 +104,13 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
             const SliverToBoxAdapter(child: _ModelSection()),
             SliverToBoxAdapter(
               child: Section(
-                header: 'Smart search',
-                footer: emb
-                    ? 'With a Gemini, OpenAI or OpenRouter key, merchant names are matched by meaning too ("coffee" finds "Third Wave"). '
-                        'Merchant names are sent to that provider once and remembered on the phone. Off in on-device mode.'
-                    : 'Needs a Gemini, OpenAI or OpenRouter key. Groq and Claude have no search (embedding) API; keyword matching still works.',
+                header: 'Smart search (RAG)',
+                dividerIndent: 60,
+                footer: 'The app always finds transactions itself: dates, amounts, categories and a merchant list '
+                    '("food" → Zomato, Swiggy, Uber Eats…), and adds them up exactly. Meaning search adds merchants '
+                    'whose names mean the same thing ("coffee" → "Third Wave"). '
+                    '${emb ? 'With a Gemini, OpenAI or OpenRouter key it uses that provider; otherwise' : 'It uses'} '
+                    'the on-device search model, which never sends anything.',
                 children: [
                   SwitchTile(
                     icon: CupertinoIcons.search_circle_fill,
@@ -116,6 +119,22 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
                     value: ai.smartSearch,
                     onChanged: ai.setSmartSearch,
                   ),
+                  if (ai.localEmbedderReady)
+                    Tile(
+                      leading: IconBadge(CupertinoIcons.checkmark_shield_fill, T.green),
+                      title: 'On-device search model ready',
+                      subtitle: LocalEmbedder.name,
+                      trailing: TextButton(onPressed: ai.removeEmbedder, child: Text('Turn Off', style: TS.body.copyWith(color: T.red))),
+                    )
+                  else
+                    Tile(
+                      leading: IconBadge(CupertinoIcons.arrow_down_circle_fill, T.purple),
+                      title: ai.embedderBusy ? 'Downloading search model…' : 'Get On-device Search Model',
+                      subtitle: ai.embedderError ?? '${LocalEmbedder.name} · ${LocalEmbedder.sizeLabel} · private, works offline',
+                      subtitleLines: 3,
+                      trailing: ai.embedderBusy ? const CupertinoActivityIndicator() : null,
+                      onTap: ai.embedderBusy ? null : ai.downloadEmbedder,
+                    ),
                   Tile(
                     icon: CupertinoIcons.trash_fill,
                     iconColor: T.gray,
@@ -249,7 +268,7 @@ class _KeysSectionState extends State<_KeysSection> with WidgetsBindingObserver 
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-              child: CupertinoSearchTextField(style: TextStyle(color: T.label), onChanged: (v) => set(() => filter = v)),
+              child: CupertinoSearchTextField(style: TS.body, onChanged: (v) => set(() => filter = v)),
             ),
             Expanded(
               child: ListView(
@@ -326,10 +345,10 @@ class _KeysSectionState extends State<_KeysSection> with WidgetsBindingObserver 
                         autocorrect: false,
                         enableSuggestions: false,
                         placeholder: '${prov.keyHint} key',
-                        style: TextStyle(fontFamily: 'monospace', fontSize: 14, color: T.label),
-                        placeholderStyle: TextStyle(fontSize: 14, color: T.label3),
+                        style: TS.subhead.copyWith(fontFamily: 'monospace'),
+                        placeholderStyle: TS.subhead.copyWith(color: T.label3),
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                        decoration: BoxDecoration(color: T.card2, borderRadius: BorderRadius.circular(10)),
+                        decoration: BoxDecoration(color: T.card2, borderRadius: BorderRadius.circular(R.group)),
                         suffix: GestureDetector(
                           onTap: _paste,
                           child: Padding(
@@ -433,13 +452,13 @@ class _ProviderChip extends StatelessWidget {
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Text(provider.name,
-              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: selected ? Colors.white : T.label)),
+              style: TS.subheadStrong.copyWith(color: selected ? Colors.white : T.label)),
           if (provider.free) ...[
             const SizedBox(width: 6),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
               decoration: BoxDecoration(color: selected ? Colors.white24 : T.green, borderRadius: BorderRadius.circular(6)),
-              child: const Text('FREE', style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w800)),
+              child: Text('FREE', style: TS.caption2.copyWith(color: Colors.white, fontSize: 9, fontWeight: FontWeight.w700)),
             ),
           ],
           if (connected) ...[
@@ -516,7 +535,7 @@ class _ModelSection extends StatelessWidget {
                 Text('You can leave the app; Android keeps downloading in the background.', style: TS.footnote),
                 Align(
                   alignment: Alignment.centerLeft,
-                  child: TextButton(onPressed: ai.cancelDownload, child: Text('Cancel Download', style: TextStyle(color: T.red))),
+                  child: TextButton(onPressed: ai.cancelDownload, child: Text('Cancel Download', style: TS.body.copyWith(color: T.red))),
                 ),
               ]),
             ));
@@ -581,7 +600,7 @@ class _ModelRow extends StatelessWidget {
               color: T.fill,
               borderRadius: BorderRadius.circular(999),
               onPressed: ai.downloading != null ? null : () => ai.download(m),
-              child: Text('GET', style: TextStyle(color: T.tint, fontWeight: FontWeight.w700, fontSize: 14)),
+              child: Text('GET', style: TS.subheadStrong.copyWith(color: T.tint, fontWeight: FontWeight.w700)),
             )
           : null,
     );

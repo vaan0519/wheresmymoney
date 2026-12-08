@@ -147,25 +147,19 @@ class AskTabState extends State<AskTab> {
               controller: _scroll,
               physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
               slivers: [
-                SliverAppBar.large(
-                  backgroundColor: T.bg,
-                  surfaceTintColor: Colors.transparent,
-                  automaticallyImplyLeading: false,
-                  title: const Text('Ask AI'),
-                  actions: [
-                    if (msgs.isNotEmpty)
-                      NavIconButton(
-                        icon: CupertinoIcons.trash,
-                        tooltip: 'Clear chat',
-                        onPressed: () async {
-                          final ok = await showIosConfirm(context, title: 'Clear the chat?', confirm: 'Clear', destructive: true);
-                          if (ok) assistant.clear();
-                        },
-                      ),
-                    NavIconButton(icon: CupertinoIcons.slider_horizontal_3, tooltip: 'AI settings', onPressed: _openSettings),
-                    const SizedBox(width: 8),
-                  ],
-                ),
+                largeNavBar(context, title: 'Ask AI', showBack: false, actions: [
+                  if (msgs.isNotEmpty)
+                    NavIconButton(
+                      icon: CupertinoIcons.trash,
+                      tooltip: 'Clear chat',
+                      onPressed: () async {
+                        final ok = await showIosConfirm(context, title: 'Clear the chat?', confirm: 'Clear', destructive: true);
+                        if (ok) assistant.clear();
+                      },
+                    ),
+                  NavIconButton(icon: CupertinoIcons.slider_horizontal_3, tooltip: 'AI settings', onPressed: _openSettings),
+                ]),
+                const SliverToBoxAdapter(child: SizedBox(height: Gap.s)),
                 SliverToBoxAdapter(child: _statusBar()),
                 if (!ai.isReady && ai.loaded) SliverToBoxAdapter(child: _setupCard()),
                 if (noData)
@@ -326,7 +320,7 @@ class AskTabState extends State<AskTab> {
               bottomRight: Radius.circular(6),
             ),
           ),
-          child: Text(m.text, style: const TextStyle(color: Colors.white, fontSize: 16, height: 1.35)),
+          child: Text(m.text, style: TS.callout.copyWith(color: Colors.white)),
         ),
       );
     }
@@ -417,8 +411,8 @@ class AskTabState extends State<AskTab> {
               maxLines: 5,
               textCapitalization: TextCapitalization.sentences,
               placeholder: enabled ? 'Ask about your spending…' : 'Import transactions first',
-              style: TextStyle(color: T.label, fontSize: 16),
-              placeholderStyle: TextStyle(color: T.label3, fontSize: 16),
+              style: TS.callout,
+              placeholderStyle: TS.callout.copyWith(color: T.label3),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: BoxDecoration(
                 color: T.card,
@@ -471,7 +465,7 @@ class RichMarkdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final base = TextStyle(color: T.label, fontSize: 16, height: 1.42);
+    final base = TS.callout.copyWith(height: 1.45, fontFeatures: TS.tabular);
     final lines = text.replaceAll('\r', '').split('\n');
     final out = <Widget>[];
     for (final raw in lines) {

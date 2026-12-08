@@ -10,7 +10,11 @@ class LocalAi {
 
   static Future<void> init() async {
     if (_initialized) return;
-    await FlutterEdgeAi.initialize(inferenceEngines: const [LiteRtLmEngine()]);
+    // Chat models and the on-device embedding model (local RAG) both run on LiteRT-LM.
+    await FlutterEdgeAi.initialize(
+      inferenceEngines: const [LiteRtLmEngine()],
+      embeddingBackends: const [LiteRtEmbeddingBackend()],
+    );
     _initialized = true;
   }
 

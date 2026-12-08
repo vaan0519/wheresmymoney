@@ -9,6 +9,7 @@ import 'package:intl/intl.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../ai/rag/ledger.dart';
+import '../currency_helper.dart';
 import '../globals.dart';
 import '../import/table_tools.dart';
 import '../interstitial_ad_manager.dart';
@@ -22,6 +23,7 @@ import 'library_tab.dart';
 import 'mapper_screens.dart';
 import 'selection_screen.dart';
 import 'settings_screen.dart';
+import 'currency_picker.dart';
 
 /// The app's main screen: Overview (insights + chart), Ask AI, Charts (import,
 /// create, saved charts) and Settings, with an iOS-style frosted tab bar.
@@ -84,10 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
 
-    // Select a currency based on user locale if not selected already by user.
-    String localeCurrencyCode = isIndia ? 'INR' : 'USD';
-    String? savedCurrency = storage.read('selectedCurrency');
-    storage.write('selectedCurrency', savedCurrency ?? localeCurrencyCode);
+    // The currency is set in main() from where the phone is (or the user's choice).
 
     Map<String, dynamic>? storedCsvs = storage.read('saved_csvs');
     if (storedCsvs != null) {
@@ -166,6 +165,8 @@ class _HomeScreenState extends State<HomeScreen> {
         List<Map<String, String>> transactions = await TransactionParser.fetchTransactions();
         List<Map<String, String>> filtered = _filterTransactionsOnAccountCardSelection(transactions,
             savedAccounts?.map((e) => e.toString()).toList(), savedCards?.map((e) => e.toString()).toList());
+        // SMS in other currencies are shown in the app currency (last known rate, so opening stays quick).
+        await Converter.convertRows(filtered, to: appCurrencyCode(), quick: true);
         String csv = await TransactionParser.exportToCSV(filtered);
         csvData = csv;
         importSource = "sms";
@@ -442,10 +443,6 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => selectedSummaryMode = "Transaction");
 
     await _withBusy(() async {
-      if (!isIndia) {
-        _snack("Note: This feature is designed for Asian users and doesn't work well in your region.");
-      }
-
       var smsPermissionGranted = await Permission.sms.isGranted;
       if (!smsPermissionGranted) {
         _snack("Please provide SMS permission for this feature to work.");
@@ -466,6 +463,16 @@ class _HomeScreenState extends State<HomeScreen> {
         storage.write('selected_cards', selectedCards);
         List<Map<String, String>> filtered =
             _filterTransactionsOnAccountCardSelection(transactions, selectedAccounts, selectedCards);
+        // Messages in other currencies (e.g. INR SMS while living in Germany) are converted
+        // to the app currency with that day's rate; the original stays in "Original Amount".
+        final app = appCurrencyCode();
+        final foreign = filtered.where((t) => (t["Currency"] ?? app) != app).length;
+        final failed = await Converter.convertRows(filtered, to: app);
+        if (foreign > 0) {
+          _snack(failed == 0
+              ? "Converted $foreign transactions from other currencies to $app."
+              : "Couldn't get exchange rates for $failed transactions (no internet?). They are shown in their own currency.");
+        }
         String csv = await TransactionParser.exportToCSV(filtered);
         csvData = csv;
         importSource = "sms";
@@ -644,8 +651,15 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _handleExportSavedChart(String name) async {
-    String csvContent = savedCsvs[name]!;
+  Future<void> _handleExportSavedChart(String name) => _exportChart(name, savedCsvs[name]!);
+
+  /// Exports a chart (rows + its custom transactions) to Downloads as CSV,
+  /// optionally converted to another currency.
+  Future<void> _exportChart(String name, String csvContent) async {
+    final from = appCurrencyCode();
+    final to = await pickCurrency(context,
+        title: 'Export in which currency?', current: from, subtitle: 'Amounts are converted with each day\'s exchange rate.');
+    if (to == null || !mounted) return;
     List<List<dynamic>> originalRows = const CsvToListConverter().convert(csvContent);
 
     List<dynamic> origHeader = originalRows.isNotEmpty ? List<dynamic>.from(originalRows.first) : [];
@@ -730,16 +744,69 @@ class _HomeScreenState extends State<HomeScreen> {
       finalRows.add(newRow);
     }
 
+    var fileName = name;
+    if (to != from) {
+      final failed = await _convertTable(finalRows, from, to);
+      if (failed > 0) {
+        _snack("Couldn't get exchange rates (no internet?). Export cancelled.");
+        return;
+      }
+      fileName = '$name $to';
+    }
+
     String finalCsvContent = const ListToCsvConverter().convert(finalRows);
     if (Platform.isAndroid) {
-      final file = File('/storage/emulated/0/Download/$name.csv');
+      final safe = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      final file = File('/storage/emulated/0/Download/$safe.csv');
       try {
         await file.writeAsString(finalCsvContent);
-        _snack("Exported $name.csv to your Downloads folder.");
+        HapticFeedback.mediumImpact();
+        _snack("Exported $safe.csv to your Downloads folder.");
       } catch (e) {
         _snack("Failed to export the file! Try deleting the existing file.");
       }
     }
+  }
+
+  /// Converts the "amount" column of an exported table from [from] (or each row's
+  /// "Currency") to [to], using the rate of each row's date. Returns failed rows.
+  Future<int> _convertTable(List<List<dynamic>> rows, String from, String to) async {
+    if (rows.isEmpty) return 0;
+    final header = rows.first.map((e) => e.toString()).toList();
+    final ai = header.indexWhere((h) => h.toLowerCase() == 'amount');
+    final di = header.indexWhere((h) => h.toLowerCase() == 'datetime');
+    if (ai < 0) return 0;
+    var ci = header.indexWhere((h) => h.toLowerCase() == 'currency');
+    if (ci < 0) {
+      header.add('Currency');
+      rows[0] = header;
+      ci = header.length - 1;
+      for (var i = 1; i < rows.length; i++) {
+        rows[i] = [...rows[i], ''];
+      }
+    }
+    final maps = <Map<String, String>>[];
+    for (var i = 1; i < rows.length; i++) {
+      final r = rows[i];
+      while (r.length < header.length) {
+        r.add('');
+      }
+      final rowCur = '${r[ci]}'.trim();
+      maps.add({
+        'amount': '${r[ai]}',
+        'Currency': rowCur.isEmpty ? from : rowCur,
+        'datetime': di < 0 ? '' : (parseCustomDate('${r[di]}')?.toIso8601String() ?? ''),
+      });
+    }
+    var failed = 0;
+    await _withBusy(() async {
+      failed = await Converter.convertRows(maps, to: to);
+    }, label: 'Converting…');
+    for (var i = 1; i < rows.length; i++) {
+      rows[i][ai] = maps[i - 1]['amount'];
+      rows[i][ci] = maps[i - 1]['Currency'];
+    }
+    return failed;
   }
 
   Future<void> _handleOpenSavedChart(String name) async {
@@ -764,6 +831,33 @@ class _HomeScreenState extends State<HomeScreen> {
     if (v == 'open') await _handleOpenSavedChart(name);
     if (v == 'export') await _handleExportSavedChart(name);
     if (v == 'delete') await _handleDeleteSavedChart(name);
+  }
+
+  Future<void> _overviewMenu() async {
+    final v = await showIosActionSheet<String>(context, title: appBarTitle, actions: const [
+      SheetAction('Save Chart', 'save', icon: CupertinoIcons.tray_arrow_down),
+      SheetAction('Export as CSV', 'export', icon: CupertinoIcons.square_arrow_up),
+      SheetAction('Open Another Chart', 'charts', icon: CupertinoIcons.square_stack_3d_up),
+    ]);
+    if (v == 'save') await _handleSaveChart();
+    if (v == 'charts') setState(() => _tab = 2);
+    if (v == 'export') {
+      final rows = csvData == "No data imported." ? "" : csvData;
+      if (rows.isEmpty && !_hasCustom) {
+        _snack("Nothing to export.");
+        return;
+      }
+      await _exportChart(appBarTitle, rows);
+    }
+  }
+
+  /// After the currency changes: SMS charts are read again and converted to it.
+  Future<void> _currencyChanged() async {
+    if (importSource == "sms") {
+      await _withBusy(_loadLastState, label: 'Converting…');
+    } else {
+      setState(_chartChanged);
+    }
   }
 
   void _ask(String question) {
@@ -793,34 +887,21 @@ class _HomeScreenState extends State<HomeScreen> {
       return CustomScrollView(
         physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
         slivers: [
-          SliverAppBar.large(
-            backgroundColor: T.bg,
-            surfaceTintColor: Colors.transparent,
-            automaticallyImplyLeading: false,
-            title: Text(appBarTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
-            actions: [
-              NavIconButton(
-                icon: CupertinoIcons.square_stack_3d_up,
-                tooltip: 'Charts',
-                onPressed: () => setState(() => _tab = 2),
-              ),
-              NavIconButton(icon: CupertinoIcons.tray_arrow_down, tooltip: 'Save chart', onPressed: _handleSaveChart),
-              const SizedBox(width: 8),
-            ],
-          ),
+          largeNavBar(context, title: appBarTitle, showBack: false, actions: [
+            NavIconButton(icon: CupertinoIcons.tray_arrow_down, tooltip: 'Save chart', onPressed: _handleSaveChart),
+            NavIconButton(icon: CupertinoIcons.ellipsis_circle, tooltip: 'More', onPressed: _overviewMenu),
+          ]),
+          const SliverToBoxAdapter(child: SizedBox(height: Gap.s)),
           if (empty)
             SliverToBoxAdapter(
               child: EmptyState(
                 icon: CupertinoIcons.chart_pie_fill,
                 title: 'See where your money goes',
-                message: isIndia
-                    ? 'Import your bank SMS or a statement file. Everything stays on your phone.'
-                    : 'Import a bank statement or any CSV file. Everything stays on your phone.',
+                message: 'Import your bank SMS or a statement file. Everything stays on your phone.',
                 actions: [
-                  if (isIndia)
-                    PrimaryButton('Import From SMS', icon: CupertinoIcons.chat_bubble_text_fill, onPressed: _handleImportFromSMS),
+                  PrimaryButton('Import From SMS', icon: CupertinoIcons.chat_bubble_text_fill, onPressed: _handleImportFromSMS),
                   PrimaryButton('Import Statement File',
-                      icon: CupertinoIcons.doc_text_fill, filled: isIndia ? false : true, onPressed: _handleImportStatementCsvFile),
+                      icon: CupertinoIcons.doc_text_fill, filled: false, onPressed: _handleImportStatementCsvFile),
                   PrimaryButton('More Options', icon: CupertinoIcons.square_stack_3d_up, filled: false, onPressed: () => setState(() => _tab = 2)),
                 ],
               ),
@@ -874,7 +955,7 @@ class _HomeScreenState extends State<HomeScreen> {
         onOpenSaved: _handleOpenSavedChart,
         onSavedMenu: _handleSavedChartMenu,
       ),
-      SettingsView(onChanged: () => setState(_chartChanged)),
+      SettingsView(onChanged: _currencyChanged),
     ];
 
     return PopScope(
