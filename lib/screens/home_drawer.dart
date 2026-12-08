@@ -95,11 +95,14 @@ class HomeDrawer extends StatelessWidget {
             child: ClipRRect(
               borderRadius: BorderRadius.circular(R.card),
               child: AspectRatio(
-                aspectRatio: 2.2,
-                child: Image.asset(
+                aspectRatio: 1.7,
+                child: Container(
+                  color: Colors.white, // the drawings have a white background: show them whole
+                  child: Image.asset(
                   drawerImage,
-                  fit: BoxFit.cover,
+                  fit: BoxFit.contain,
                   errorBuilder: (_, __, ___) => Container(color: T.card),
+                  ),
                 ),
               ),
             ),

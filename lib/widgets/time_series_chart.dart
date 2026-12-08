@@ -379,6 +379,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     super.initState();
 
     _selectedSummaryMode = widget.summaryMode;
+    Future<void>.delayed(const Duration(milliseconds: 700), () => _animate = true);
 
     // Ads are initialised once in main() (not on every chart load).
 
@@ -1392,6 +1393,10 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   int _touchedBar = -1;
 
+  /// Charts don't animate while the screen first appears (bars growing from 0 on every
+  /// app start looked like a glitch); after that, changes animate.
+  bool _animate = false;
+
   /// Amounts per period bucket as rounded bars, one per selected tile (Outflow, Income…).
   Widget _barChart() {
     final types = _displayDatesByType.keys.where(_selectedTypes.contains).toList();
@@ -1468,7 +1473,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
               ),
             ),
             barTouchData: BarTouchData(
-              // Our own card at the top of the chart (like the line chart's), so no built-in tooltip.
+              enabled: false, // touches are read by the layer around the chart (any height counts)
               handleBuiltInTouches: false,
               touchCallback: (event, resp) {
                 final hit = resp?.spot?.touchedBarGroupIndex;
@@ -1516,16 +1521,39 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                 ),
             ],
           ),
-          duration: const Duration(milliseconds: 250),
+          duration: _animate ? const Duration(milliseconds: 250) : Duration.zero,
           curve: Curves.easeOutCubic,
         ),
       );
-      if (_touchedBar < 0 || _touchedBar >= count) return chart;
+      // Touch anywhere on a bar's vertical strip (above it too) picks that hour/day/month.
+      int indexAt(double dx) => ((dx - leftW) / slot).floor().clamp(0, count - 1);
+      void pick(int i) {
+        if (i != _touchedBar) {
+          haptic();
+          setState(() => _touchedBar = i);
+        }
+      }
+
+      final touchable = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (d) {
+          if (d.localPosition.dx < leftW) return;
+          final i = indexAt(d.localPosition.dx);
+          haptic();
+          setState(() => _touchedBar = i == _touchedBar ? -1 : i);
+        },
+        onHorizontalDragStart: (d) => pick(indexAt(d.localPosition.dx)),
+        onHorizontalDragUpdate: (d) => pick(indexAt(d.localPosition.dx)),
+        onLongPressStart: (d) => pick(indexAt(d.localPosition.dx)),
+        onLongPressMoveUpdate: (d) => pick(indexAt(d.localPosition.dx)),
+        child: chart,
+      );
+      if (_touchedBar < 0 || _touchedBar >= count) return touchable;
       const cardW = 220.0;
       final barX = leftW + (_touchedBar + 0.5) * slot;
       final left = (barX - cardW / 2).clamp(0.0, (box.maxWidth - cardW).clamp(0.0, double.infinity));
       return Stack(clipBehavior: Clip.none, children: [
-        chart,
+        touchable,
         Positioned(
           left: left,
           top: -18,
@@ -1814,7 +1842,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                         ),
                       ),
                     ),
-                  ),
+              duration: _animate ? const Duration(milliseconds: 250) : Duration.zero,
+            ),
                 ),
                 const SizedBox(width: 15),
               ],
@@ -2069,20 +2098,29 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           ),
         );
     Color colorOf(String k) => k == 'Uncategorised' ? T.gray : T.forCategory(k);
+    // Centred when they fit; scrolls when there are more than the screen holds.
     return SizedBox(
       height: 34,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 3, 16, 3),
-        children: [
+      child: LayoutBuilder(
+        builder: (context, box) => SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 3, 16, 3),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: (box.maxWidth - 32).clamp(0.0, double.infinity)),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
           tile('All', null, T.tint, _categoryFilter == null, () => _setCategoryFilter(null)),
           for (final e in list) ...[
             const SizedBox(width: 8),
             tile(e.key, '${_chartSym()}${_formatYAxisValue(e.value, 1)}', colorOf(e.key), _categoryFilter == e.key,
                 () => _setCategoryFilter(e.key)),
           ],
-        ],
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -2206,6 +2244,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                     ),
                 ],
               ),
+              duration: _animate ? const Duration(milliseconds: 250) : Duration.zero,
             ),
             Column(mainAxisSize: MainAxisSize.min, children: [
               Text(
@@ -2532,7 +2571,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                     const Spacer(),
                     SizedBox(
                       width: _selectedSummaryMode == "Stock" ? 120 : 168,
-                      child: Segmented<String>(
+                      child: PillSegmented<String>(
                         value: _selectedSummaryMode == "Stock" && _selectedChartView == 'Pie' ? 'Line' : _selectedChartView,
                         children: {
                           'Line': Icon(_selectedSummaryMode == "Stock" ? CupertinoIcons.graph_square : CupertinoIcons.chart_bar, size: 18),

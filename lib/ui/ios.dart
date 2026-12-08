@@ -662,6 +662,66 @@ class Segmented<K extends Object> extends StatelessWidget {
   }
 }
 
+/// Segmented control with fully rounded (pill) ends and a sliding thumb.
+class PillSegmented<K extends Object> extends StatelessWidget {
+  final Map<K, Widget> children;
+  final K value;
+  final ValueChanged<K> onChanged;
+  final double height;
+  const PillSegmented({super.key, required this.children, required this.value, required this.onChanged, this.height = 34});
+
+  @override
+  Widget build(BuildContext context) {
+    final keys = children.keys.toList();
+    final index = keys.indexOf(value).clamp(0, keys.length - 1);
+    return LayoutBuilder(builder: (context, box) {
+      final w = box.maxWidth;
+      final segW = (w - 4) / keys.length;
+      return Container(
+        height: height,
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(color: T.fill, borderRadius: BorderRadius.circular(height / 2)),
+        child: Stack(children: [
+          AnimatedPositioned(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            left: segW * index,
+            top: 0,
+            bottom: 0,
+            width: segW,
+            child: Container(
+              decoration: BoxDecoration(
+                color: T.dark ? const Color(0xFF636366) : Colors.white,
+                borderRadius: BorderRadius.circular(height / 2),
+                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.10), blurRadius: 6, offset: const Offset(0, 2))],
+              ),
+            ),
+          ),
+          Row(children: [
+            for (final k in keys)
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (k == value) return;
+                    haptic();
+                    onChanged(k);
+                  },
+                  child: Center(
+                    child: IconTheme(
+                      data: IconThemeData(color: k == value ? T.label : T.label2, size: 18),
+                      child: DefaultTextStyle(style: TS.footnoteStrong.copyWith(color: T.label), child: children[k]!),
+                    ),
+                  ),
+                ),
+              ),
+          ]),
+        ]),
+      );
+    });
+  }
+}
+
 class EmptyState extends StatelessWidget {
   final IconData icon;
   final String title;
