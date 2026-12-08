@@ -9,6 +9,8 @@ import 'package:get_storage/get_storage.dart';
 import 'package:intl/intl.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../ai/ai_service.dart';
+import '../ai/ai_tools.dart';
 import '../ai/rag/ledger.dart';
 import '../currency_helper.dart';
 import '../globals.dart';
@@ -386,6 +388,89 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _chartChanged();
     });
+    // Fill category gaps with AI in the background (if set up).
+    WidgetsBinding.instance.addPostFrameCallback((_) => _aiCategorize());
+  }
+
+  /// Converts amounts of an imported file from its currency (per row) to the
+  /// app currency with each day's rate; the original goes to "Original Amount".
+  Future<String> _toAppCurrency(String csv) async {
+    final rows = const CsvToListConverter().convert(csv);
+    if (rows.length < 2) return csv;
+    final header = rows.first.map((e) => '$e').toList();
+    final ci = header.indexOf('Currency');
+    final amtI = header.indexWhere((h) => h.toLowerCase() == 'amount');
+    final di = header.indexWhere((h) => h.toLowerCase() == 'datetime');
+    if (ci < 0 || amtI < 0) return csv;
+    final app = appCurrencyCode();
+    final body = rows.skip(1).where((r) => r.length > ci && r.length > amtI).toList();
+    final foreign = body.where((r) => '${r[ci]}'.trim().isNotEmpty && '${r[ci]}' != app).length;
+    if (foreign == 0) return csv;
+    final maps = <Map<String, String>>[
+      for (final r in body)
+        {
+          'amount': '${r[amtI]}',
+          'Currency': '${r[ci]}',
+          '_iso': di < 0 ? '' : (parseCustomDate('${r[di]}')?.toIso8601String() ?? ''),
+        }
+    ];
+    final failed = await Converter.convertRows(maps, to: app, dateKey: '_iso');
+    final out = <List<dynamic>>[
+      [...header, 'Original Amount']
+    ];
+    for (var i = 0; i < body.length; i++) {
+      final r = List<dynamic>.from(body[i]);
+      r[amtI] = maps[i]['amount'];
+      r[ci] = maps[i]['Currency'];
+      r.add(maps[i]['Original Amount'] ?? '');
+      out.add(r);
+    }
+    _snack(failed == 0
+        ? 'Converted $foreign amounts to $app with each day\'s exchange rate.'
+        : "Couldn't get exchange rates for $failed amounts (no internet?). They are shown in their own currency.");
+    return const ListToCsvConverter().convert(out);
+  }
+
+  bool _categorizing = false;
+
+  /// Lets AI pick categories for merchants nothing else knows.
+  Future<void> _aiCategorize({bool manual = false}) async {
+    if (_categorizing || selectedSummaryMode == "Stock") return;
+    await ai.load();
+    if (!ai.isReady) {
+      if (manual) _snack('Set up Ask AI first: Settings → Ask AI.');
+      return;
+    }
+    if (!manual && !AiTools.assist) return;
+    final known = AiMerchantCategoryStorage.load();
+    final todo = _ledger.txns
+        .where((t) => t.category == 'Other' && t.merchant.isNotEmpty && !known.containsKey(t.merchant))
+        .map((t) => t.merchant)
+        .toSet()
+        .take(manual ? 400 : 200)
+        .toList();
+    if (todo.isEmpty) {
+      if (manual) _snack('Every merchant already has a category.');
+      return;
+    }
+    _categorizing = true;
+    _snack('✨ AI is sorting ${todo.length} merchants into categories…');
+    try {
+      final cats = [...allCategories.where((c) => c != 'N/A'), ...CustomCategoryStorage.load()];
+      final res = await AiTools.categorize(todo, categories: cats);
+      if (res.isNotEmpty) {
+        known.addAll(res);
+        await AiMerchantCategoryStorage.save(known);
+        if (mounted) setState(_chartChanged);
+        _snack('✨ AI categorised ${res.length} merchants. Tap a category in List view to change it.');
+      } else if (manual) {
+        _snack("AI couldn't categorise them this time. Try again or use another model.");
+      }
+    } catch (e) {
+      if (manual) _snack('AI error: ${'$e'.replaceFirst('Exception: ', '')}');
+    } finally {
+      _categorizing = false;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -574,7 +659,7 @@ class _HomeScreenState extends State<HomeScreen> {
         MaterialPageRoute(builder: (context) => CSVStatementFileMapperScreen(headers: headers, csvTable: processedTable)),
       );
       if (importedCSV != null && importedCSV is String) {
-        csvData = importedCSV;
+        csvData = await _toAppCurrency(importedCSV);
         importSource = "statement";
         storage.write('last_import_method', 'statement');
         _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: true);
@@ -622,7 +707,7 @@ class _HomeScreenState extends State<HomeScreen> {
         MaterialPageRoute(builder: (context) => CSVTransactionFileMapperScreen(headers: headers, csvTable: table)),
       );
       if (importedCSV != null && importedCSV is String) {
-        csvData = importedCSV;
+        csvData = await _toAppCurrency(importedCSV);
         importSource = "transaction";
         storage.write('last_import_method', 'transaction');
         _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: true);
@@ -854,8 +939,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final v = await showIosActionSheet<String>(context, title: appBarTitle, actions: const [
       SheetAction('Save Chart', 'save', icon: CupertinoIcons.tray_arrow_down),
       SheetAction('Export as CSV', 'export', icon: CupertinoIcons.square_arrow_up),
+      SheetAction('Categorise with AI', 'ai_cat', icon: CupertinoIcons.sparkles),
       SheetAction('Open Another Chart', 'charts', icon: CupertinoIcons.square_stack_3d_up),
     ]);
+    if (v == 'ai_cat') await _aiCategorize(manual: true);
     if (v == 'save') await _handleSaveChart();
     if (v == 'charts') _scaffoldKey.currentState?.openDrawer();
     if (v == 'export') {
@@ -884,6 +971,9 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (_) => AskTab(
           ledger: _ledger,
           chartName: appBarTitle,
+          onDataChanged: () {
+            if (mounted) setState(_chartChanged);
+          },
           onOpenCharts: () {
             Navigator.pop(context);
             _scaffoldKey.currentState?.openDrawer();

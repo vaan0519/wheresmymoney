@@ -13,6 +13,45 @@ import '../ui/ios.dart';
 
 // ---------- Common helper functions ------------
 
+/// Reads a money amount written any common way: "1,234.56", "1.234,56", "12,50",
+/// "€ 12.50", "-1,200 INR", "(45.00)". Returns the number as a plain string
+/// ("1234.56", "-12.5"), or null when the text isn't an amount.
+String? normalizeAmount(String input) {
+  var s = input.trim();
+  if (s.isEmpty || s.toLowerCase() == 'null') return null;
+  var negative = false;
+  if (RegExp(r'^\(.*\)$').hasMatch(s)) {
+    negative = true;
+    s = s.substring(1, s.length - 1);
+  }
+  // Drop currency symbols/codes and spaces, keep digits, separators and sign.
+  s = s.replaceAll(RegExp(r"[^0-9.,\-+]"), '');
+  if (s.startsWith('-')) {
+    negative = true;
+    s = s.substring(1);
+  } else if (s.startsWith('+')) {
+    s = s.substring(1);
+  }
+  if (s.endsWith('-')) {
+    negative = true;
+    s = s.substring(0, s.length - 1);
+  }
+  if (!RegExp(r'^\d[\d.,]*$').hasMatch(s)) return null;
+  if (RegExp(r'^\d{1,3}(\.\d{3})+,\d{1,2}$').hasMatch(s) || RegExp(r'^\d+,\d{1,2}$').hasMatch(s)) {
+    s = s.replaceAll('.', '').replaceAll(',', '.'); // 1.234,56 / 12,50
+  } else if (RegExp(r'^\d{1,3}(\.\d{3})+$').hasMatch(s)) {
+    s = s.replaceAll('.', ''); // 1.234
+  } else if (RegExp(r'^\d{1,3}((,\d{2,3})+)?(\.\d+)?$').hasMatch(s) || RegExp(r'^\d+(\.\d+)?$').hasMatch(s)) {
+    s = s.replaceAll(',', ''); // 1,234.56 / 1,23,456.78
+  } else {
+    return null;
+  }
+  final v = double.tryParse(s);
+  if (v == null) return null;
+  final r = negative ? -v : v;
+  return r == r.roundToDouble() ? r.toStringAsFixed(0) : r.toString();
+}
+
 /// Returns true if the input contains only a valid numeric value.
 bool isPureAmount(String input) {
   String trimmed = input.trim();
@@ -279,7 +318,7 @@ List<List<dynamic>> preprocessTableIsolate(List<List<dynamic>> originalTable) {
     bool hasDate = false;
     for (var cell in row) {
       String cellStr = cell.toString().trim();
-      if (!hasNumeric && RegExp(r'^\d+(?:,\d+)*(?:\.\d+)?$').hasMatch(cellStr)) {
+      if (!hasNumeric && normalizeAmount(cellStr) != null && !isPureDate(cellStr)) {
         hasNumeric = true;
       }
       if (!hasDate && (DateTime.tryParse(cellStr) != null || tryParseCustomDate(cellStr)) && isPureDate(cellStr)) {

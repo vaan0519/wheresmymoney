@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../ai/ai_service.dart';
 import '../ai/rag/assistant.dart';
 import '../ai/rag/ledger.dart';
+import '../data/stores.dart';
 import '../theme.dart';
 import '../ui/ios.dart';
 import 'ai_settings_screen.dart';
@@ -15,7 +16,8 @@ class AskTab extends StatefulWidget {
   final Ledger ledger;
   final String chartName;
   final VoidCallback onOpenCharts;
-  const AskTab({super.key, required this.ledger, required this.chartName, required this.onOpenCharts});
+  final VoidCallback? onDataChanged;
+  const AskTab({super.key, required this.ledger, required this.chartName, required this.onOpenCharts, this.onDataChanged});
 
   @override
   State<AskTab> createState() => AskTabState();
@@ -33,6 +35,7 @@ class AskTabState extends State<AskTab> {
     'Where can I save money?',
     'How much did I spend on travel this year?',
     'Compare this month with last month',
+    'Add 12.50 lunch at Rewe today',
   ];
 
   @override
@@ -76,6 +79,41 @@ class AskTabState extends State<AskTab> {
     _input.clear();
     await assistant.ask(q, widget.ledger);
     HapticFeedback.selectionClick();
+  }
+
+  /// Applies a change the AI proposed (after the user taps Apply).
+  Future<void> _apply(ChatMessage m) async {
+    final a = m.action;
+    if (a == null) return;
+    if (a['action'] == 'add') {
+      final d = DateTime.tryParse('${a['date']}') ?? DateTime.now();
+      final list = CustomTransactionStorage.load(widget.chartName);
+      final merchant = '${a['merchant'] ?? ''}'.trim();
+      list.add({
+        'Timestamp': DateFormat('d MMM yyyy, HH:mm').format(d),
+        'rawDate': d,
+        'Value': (a['amount'] as num).toDouble(),
+        'Type': a['type'],
+        if (merchant.isNotEmpty) 'Merchant': merchant,
+        'Source': 'custom',
+      });
+      await CustomTransactionStorage.save(widget.chartName, list);
+      final cat = '${a['category'] ?? ''}';
+      if (merchant.isNotEmpty && cat.isNotEmpty) {
+        final o = CustomMerchantCategoryStorage.load();
+        o.putIfAbsent(merchant, () => cat);
+        await CustomMerchantCategoryStorage.save(o);
+      }
+    } else if (a['action'] == 'set_category') {
+      final o = CustomMerchantCategoryStorage.load();
+      o['${a['merchant']}'] = '${a['category']}';
+      await CustomMerchantCategoryStorage.save(o);
+    }
+    m.actionState = 'applied';
+    assistant.save();
+    HapticFeedback.mediumImpact();
+    if (mounted) setState(() {});
+    widget.onDataChanged?.call();
   }
 
   void _openSettings() => Navigator.push(context, MaterialPageRoute(builder: (_) => const AiSettingsScreen()));
@@ -368,7 +406,32 @@ class AskTabState extends State<AskTab> {
                             ),
                           ],
                         ])
-                      : RichMarkdown(m.text),
+                      : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          RichMarkdown(m.text),
+                          if (m.action != null) ...[
+                            const SizedBox(height: Gap.m),
+                            if (m.actionState == 'pending')
+                              Row(children: [
+                                Expanded(
+                                  child: PrimaryButton('Apply', icon: CupertinoIcons.checkmark_alt, onPressed: () => _apply(m)),
+                                ),
+                                const SizedBox(width: Gap.s),
+                                Expanded(
+                                  child: PrimaryButton('Cancel', filled: false, onPressed: () {
+                                    setState(() => m.actionState = 'cancelled');
+                                    assistant.save();
+                                  }),
+                                ),
+                              ])
+                            else
+                              Row(mainAxisSize: MainAxisSize.min, children: [
+                                Icon(m.actionState == 'applied' ? CupertinoIcons.checkmark_circle_fill : CupertinoIcons.xmark_circle,
+                                    size: 16, color: m.actionState == 'applied' ? T.green : T.label3),
+                                const SizedBox(width: 6),
+                                Text(m.actionState == 'applied' ? 'Done' : 'Cancelled', style: TS.footnoteStrong),
+                              ]),
+                          ],
+                        ]),
             ),
           ),
           if (!m.error && m.matched != null && !thinking)

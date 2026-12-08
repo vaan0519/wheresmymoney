@@ -1,7 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:get_storage/get_storage.dart';
 
+import 'package:intl/intl.dart';
+
+import '../../currency_helper.dart';
+import '../../data/categories.dart';
+import '../../data/stores.dart';
 import '../../ui/ios.dart' show Money;
+import '../ai_tools.dart';
 import '../ai_service.dart';
 import '../gemini_ai.dart';
 import 'ledger.dart';
@@ -18,7 +24,12 @@ class ChatMessage {
   bool error;
   List<Txn> sources;
 
-  ChatMessage(this.user, this.text, {DateTime? at, this.scope, this.matched, this.model, this.error = false, List<Txn>? sources})
+  /// A change the AI proposes (add a transaction, set a category) and its state.
+  Map<String, dynamic>? action;
+  String? actionState; // pending | applied | cancelled
+
+  ChatMessage(this.user, this.text,
+      {DateTime? at, this.scope, this.matched, this.model, this.error = false, List<Txn>? sources, this.action, this.actionState})
       : at = at ?? DateTime.now(),
         sources = sources ?? [];
 
@@ -30,6 +41,8 @@ class ChatMessage {
         if (matched != null) 'm': matched,
         if (model != null) 'model': model,
         if (error) 'e': true,
+        if (action != null) 'a': action,
+        if (actionState != null) 'as': actionState,
       };
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
@@ -40,6 +53,8 @@ class ChatMessage {
         matched: (j['m'] as num?)?.toInt(),
         model: j['model'] as String?,
         error: j['e'] == true,
+        action: j['a'] is Map ? Map<String, dynamic>.from(j['a'] as Map) : null,
+        actionState: j['as'] as String?,
       );
 }
 
@@ -64,6 +79,8 @@ class MoneyAssistant extends ChangeNotifier {
       }
     } catch (_) {}
   }
+
+  void save() => _save();
 
   void _save() {
     final keep = messages.length > 60 ? messages.sublist(messages.length - 60) : messages;
@@ -113,6 +130,28 @@ $facts''';
       if (!ai.isReady) {
         throw Exception('Ask AI isn\'t set up yet. Add a free API key or download an on-device model in Settings → Ask AI.');
       }
+      // A change ("add 12.50 lunch at Rewe", "put Netflix under Leisure")? Propose it for confirmation.
+      if (AiTools.looksLikeChange(text)) {
+        final counts = <String, int>{};
+        for (final t in ledger.txns) {
+          if (t.merchant.isNotEmpty) counts[t.merchant] = (counts[t.merchant] ?? 0) + 1;
+        }
+        final merchants = counts.keys.toList()..sort((a, b) => counts[b]!.compareTo(counts[a]!));
+        final change = await AiTools.parseChange(
+          text,
+          merchants: merchants,
+          categories: [...allCategories.where((c) => c != 'N/A'), ...CustomCategoryStorage.load()],
+          currency: appCurrencyCode(),
+        );
+        if (change != null) {
+          answer
+            ..action = change
+            ..actionState = 'pending'
+            ..text = describeChange(change);
+          return;
+        }
+      }
+
       final q = QueryParser.parse(text);
       if (_last != null && QueryParser.isFollowUp(text)) q.inheritFrom(_last!);
       _last = q;
@@ -151,3 +190,17 @@ $facts''';
 }
 
 final assistant = MoneyAssistant();
+
+/// "Add **money out** of **€12.50** at **Rewe** on **Mon 8 Dec, 13:00**?"
+String describeChange(Map<String, dynamic> a) {
+  if (a['action'] == 'add') {
+    final d = DateTime.tryParse('${a['date']}') ?? DateTime.now();
+    final out = a['type'] == 'Debit';
+    final m = '${a['merchant'] ?? ''}';
+    final c = '${a['category'] ?? ''}';
+    return 'Add ${out ? '**money out**' : '**money in**'} of **${Money.fmt((a['amount'] as num).toDouble())}**'
+        '${m.isEmpty ? '' : ' ${out ? 'at' : 'from'} **$m**'} on **${DateFormat('EEE d MMM, HH:mm').format(d)}**'
+        '${c.isEmpty ? '' : ' ($c)'}?';
+  }
+  return 'Put **${a['merchant']}** under **${a['category']}**? This applies to all its transactions.';
+}

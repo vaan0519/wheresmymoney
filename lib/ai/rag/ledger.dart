@@ -42,12 +42,19 @@ class Ledger {
   DateTime? get first => txns.isEmpty ? null : txns.first.date;
   DateTime? get last => txns.isEmpty ? null : txns.last.date;
 
-  static String categoryFor(String merchant, Map<String, String> overrides) {
+  /// The category of a merchant: the user's choice, else the knowledge base
+  /// (Zomato → Food…), else the chart's pattern rules, else what AI chose.
+  /// Null when nothing knows it. Used by the chart, the pie and Ask AI alike.
+  static String? resolve(String merchant, Map<String, String> overrides, Map<String, String> aiChoices) {
     final m = merchant.trim();
+    if (m.isEmpty || m == 'null' || m == 'N/A') return null;
     final o = overrides[m];
     if (o != null && o != 'N/A') return o;
-    return Knowledge.classify(m) ?? autoDetectCategory(m) ?? 'Other';
+    return Knowledge.classify(m) ?? autoDetectCategory(m) ?? aiChoices[m];
   }
+
+  static String categoryFor(String merchant, Map<String, String> overrides, [Map<String, String>? aiChoices]) =>
+      resolve(merchant, overrides, aiChoices ?? AiMerchantCategoryStorage.load()) ?? 'Other';
 
   static double? _num(dynamic v) {
     if (v is num) return v.toDouble();
@@ -72,6 +79,7 @@ class Ledger {
     bool stockMode = false,
   }) {
     final overrides = CustomMerchantCategoryStorage.load();
+    final aiChoices = AiMerchantCategoryStorage.load();
     final merchants = extra['Merchant'];
     final out = <Txn>[];
     for (var i = 0; i < dates.length && i < values.length && i < types.length; i++) {
@@ -81,7 +89,7 @@ class Ledger {
         amount: values[i],
         type: types[i],
         merchant: m,
-        category: categoryFor(m, overrides),
+        category: categoryFor(m, overrides, aiChoices),
       ));
     }
     for (final tx in CustomTransactionStorage.load(name)) {
@@ -95,7 +103,7 @@ class Ledger {
         amount: v,
         type: '${tx['Type'] ?? ''}',
         merchant: mm,
-        category: categoryFor(mm, overrides),
+        category: categoryFor(mm, overrides, aiChoices),
         custom: true,
       ));
     }

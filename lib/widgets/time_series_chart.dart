@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 
 import '../currency_helper.dart';
 import '../data/categories.dart';
+import '../ai/rag/ledger.dart';
 import '../data/stores.dart';
 import '../theme.dart';
 import '../ui/ios.dart';
@@ -305,6 +306,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   int _currentIndex = 0;
   String _selectedPeriod = '1D';
   String _selectedChartView = 'Line';
+  Map<String, List> _lastData = {}; // the data with Category/Recurring, for the pie
+  int _pieTouched = -1;
+  DateTime? _periodStart;
   Set<String> _selectedTypes = {};
 
   String _selectedSummaryMode = 'Transaction';
@@ -752,9 +756,11 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       List<String> merchants = (data['Merchant'] as List).map((e) => e.toString()).toList();
       List<String> categories = (data['Category'] as List).map((e) => e.toString()).toList();
 
-      for (int i = 0; i < _values.length; i++) {
+      // Same rules as Ask AI: knowledge base (Zomato → Food…), pattern rules, then AI's choices.
+      final aiChoices = AiMerchantCategoryStorage.load();
+      for (int i = 0; i < _values.length && i < categories.length; i++) {
         if (categories[i] == "N/A") {
-          final cat = autoDetectCategory(merchants[i]);
+          final cat = Ledger.resolve(merchants[i], const {}, aiChoices);
           if (cat != null) {
             newData['Category']![i] = cat;
           }
@@ -804,6 +810,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     DateTime currentDate = _dates[_currentIndex];
     AggregationParams params =
     _getAggregationParams(_selectedPeriod, currentDate);
+    _lastData = newData.isEmpty ? widget.data : newData;
+    _periodStart = params.startDate;
     _aggregateByType(
       _generateTimestamps(params.startDate,
           interval: 1, count: params.count, type: params.type),
@@ -1606,10 +1614,149 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     );
   }
 
+  /// End of the shown period (start comes from the aggregation).
+  DateTime _periodEnd(DateTime start) => switch (_selectedPeriod) {
+        '1D' => DateTime(start.year, start.month, start.day + 1),
+        '7D' => DateTime(start.year, start.month, start.day + 7),
+        '1M' => DateTime(start.year, start.month + 1, 1),
+        '1Y' => DateTime(start.year + 1, 1, 1),
+        _ => DateTime(start.year + 5, 1, 1),
+      };
+
+  /// Pie of the shown period: money out by category (or, without Credit/Debit, values by type).
+  Widget _pieView() {
+    final d = _lastData;
+    final dates = (d['dates'] ?? const []).cast<DateTime>();
+    final values = (d['values'] ?? const []).map((v) => (v as num).toDouble()).toList();
+    final types = (d['types'] ?? const []).map((t) => '$t').toList();
+    final cats = (d['Category'] ?? const []).map((c) => '$c').toList();
+    final start = _periodStart;
+    if (start == null || dates.isEmpty) {
+      return Center(child: Text('Nothing to show', style: TS.subhead.copyWith(color: T.label2)));
+    }
+    final end = _periodEnd(start);
+    final byDebit = types.any((t) => t.toLowerCase() == 'debit');
+    final sums = <String, double>{};
+    for (var i = 0; i < dates.length && i < values.length && i < types.length; i++) {
+      if (dates[i].isBefore(start) || !dates[i].isBefore(end)) continue;
+      String key;
+      if (byDebit) {
+        if (types[i].toLowerCase() != 'debit') continue;
+        key = i < cats.length ? cats[i] : 'N/A';
+        if (key == 'N/A' || key == 'null' || key.isEmpty) key = 'Uncategorised';
+      } else {
+        if (!_selectedTypes.contains(types[i])) continue;
+        key = types[i];
+      }
+      sums[key] = (sums[key] ?? 0) + values[i].abs();
+    }
+    if (sums.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(Gap.xl),
+          child: Text(byDebit ? 'No money out in this period' : 'Nothing in this period',
+              style: TS.subhead.copyWith(color: T.label2), textAlign: TextAlign.center),
+        ),
+      );
+    }
+    var entries = sums.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    if (entries.length > 8) {
+      final rest = entries.sublist(7).fold(0.0, (a, e) => a + e.value);
+      entries = [...entries.take(7), MapEntry('Other', rest)];
+    }
+    final total = entries.fold(0.0, (a, e) => a + e.value);
+    Color colorOf(String k) => byDebit ? (k == 'Uncategorised' || k == 'Other' ? T.gray : T.forCategory(k)) : _getColorForType(k);
+    final sym = getPrimaryCurrencySymbol();
+
+    return LayoutBuilder(builder: (context, box) {
+      final pieSize = (box.maxHeight * 0.52).clamp(120.0, 240.0);
+      final radius = pieSize / 2;
+      return Column(children: [
+        SizedBox(
+          height: pieSize + Gap.m,
+          child: Stack(alignment: Alignment.center, children: [
+            PieChart(
+              PieChartData(
+                sectionsSpace: 2,
+                centerSpaceRadius: radius * 0.58,
+                startDegreeOffset: -90,
+                pieTouchData: PieTouchData(
+                  touchCallback: (event, resp) {
+                    final i = (!event.isInterestedForInteractions || resp?.touchedSection == null)
+                        ? -1
+                        : resp!.touchedSection!.touchedSectionIndex;
+                    if (i != _pieTouched) {
+                      if (i >= 0) haptic();
+                      setState(() => _pieTouched = i);
+                    }
+                  },
+                ),
+                sections: [
+                  for (var i = 0; i < entries.length; i++)
+                    PieChartSectionData(
+                      value: entries[i].value,
+                      color: colorOf(entries[i].key),
+                      radius: radius * (i == _pieTouched ? 0.48 : 0.40),
+                      showTitle: false,
+                    ),
+                ],
+              ),
+            ),
+            Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(
+                _pieTouched >= 0 && _pieTouched < entries.length ? entries[_pieTouched].key : (byDebit ? 'Money out' : 'Total'),
+                style: TS.caption,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  '$sym${_formatYAxisValue(_pieTouched >= 0 && _pieTouched < entries.length ? entries[_pieTouched].value : total, 1)}',
+                  style: TS.money(TS.title3).copyWith(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ]),
+          ]),
+        ),
+        Expanded(
+          child: ListView.builder(
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(Gap.l, 0, Gap.l, Gap.s),
+            itemCount: entries.length,
+            itemBuilder: (c, i) {
+              final e = entries[i];
+              final pct = total <= 0 ? 0 : (e.value / total * 100).round();
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _pieTouched = _pieTouched == i ? -1 : i),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 7, horizontal: Gap.s),
+                  decoration: BoxDecoration(
+                    color: i == _pieTouched ? T.fill : Colors.transparent,
+                    borderRadius: BorderRadius.circular(R.small),
+                  ),
+                  child: Row(children: [
+                    Container(width: 10, height: 10, decoration: BoxDecoration(color: colorOf(e.key), shape: BoxShape.circle)),
+                    const SizedBox(width: Gap.s),
+                    Expanded(child: Text(e.key, style: TS.subhead, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    Text('$pct%', style: TS.money(TS.footnote)),
+                    const SizedBox(width: Gap.m),
+                    Text('$sym${_formatYAxisValue(e.value, 1)}', style: TS.money(TS.subheadStrong)),
+                  ]),
+                ),
+              );
+            },
+          ),
+        ),
+      ]);
+    });
+  }
+
   Widget _summaryStrip() {
     final typeEntries = _displayValuesByType.entries.toList();
     return SizedBox(
-      height: 118,
+      height: 142,
       child: ListView.separated(
         controller: _scrollController,
         scrollDirection: Axis.horizontal,
@@ -1652,8 +1799,22 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           final name = type.toLowerCase() == "debit" ? "Outflow" : (type.toLowerCase() == "credit" ? "Income" : type);
 
           Widget stat(String label, String value) => Row(children: [
-                Expanded(child: Text(label, style: TS.caption2.copyWith(fontWeight: FontWeight.w400), maxLines: 1)),
-                Text(value, style: TS.money(TS.caption).copyWith(color: T.label, fontWeight: FontWeight.w600)),
+                Flexible(
+                  flex: 5,
+                  child: Text(label,
+                      style: TS.caption2.copyWith(fontWeight: FontWeight.w400), maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  flex: 6,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(value, style: TS.money(TS.caption).copyWith(color: T.label, fontWeight: FontWeight.w600)),
+                    ),
+                  ),
+                ),
               ]);
 
           return Pressable(
@@ -1668,7 +1829,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             },
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
-              width: 158,
+              width: 172,
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
               decoration: BoxDecoration(
                 color: selected ? c.withValues(alpha: T.dark ? 0.16 : 0.10) : T.card2,
@@ -1703,7 +1864,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                       style: TS.money(TS.headline).copyWith(fontSize: 19, fontWeight: FontWeight.w700),
                     ),
                   ),
-                  Text(labels[stock ? 'change' : 'total']!.replaceAll(':', ''), style: TS.caption2.copyWith(fontWeight: FontWeight.w400)),
+                  Text(labels[stock ? 'change' : 'total']!.replaceAll(':', ''),
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: TS.caption2.copyWith(fontWeight: FontWeight.w400)),
                   const SizedBox(height: 4),
                   stat(labels[stock ? 'high' : 'max']!.replaceAll(':', ''), stock ? max.toString() : _formatYAxisValue(max, 1)),
                   stat(labels[stock ? 'low' : 'avg']!.replaceAll(':', ''), stock ? low.toString() : _formatYAxisValue(avg, 1)),
@@ -1796,9 +1958,11 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                   duration: const Duration(milliseconds: 200),
                   child: KeyedSubtree(
                     key: ValueKey(_selectedChartView),
-                    child: _selectedChartView == 'Line'
+                    child: _selectedChartView == 'Line' || (_selectedChartView == 'Pie' && _selectedSummaryMode == "Stock")
                         ? Padding(padding: const EdgeInsets.only(top: 22, right: 4), child: _lineChart(yAxisMaxValue))
-                        : _listView(),
+                        : _selectedChartView == 'Pie'
+                            ? _pieView()
+                            : _listView(),
                   ),
                 ),
               ),
@@ -1809,12 +1973,13 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                     NavIconButton(icon: CupertinoIcons.chevron_left_circle_fill, tooltip: 'Previous', onPressed: canBack ? () => _navigate(-1) : null),
                     const Spacer(),
                     SizedBox(
-                      width: 120,
+                      width: _selectedSummaryMode == "Stock" ? 120 : 168,
                       child: Segmented<String>(
-                        value: _selectedChartView,
-                        children: const {
-                          'Line': Icon(CupertinoIcons.graph_square, size: 18),
-                          'List': Icon(CupertinoIcons.list_bullet, size: 18),
+                        value: _selectedSummaryMode == "Stock" && _selectedChartView == 'Pie' ? 'Line' : _selectedChartView,
+                        children: {
+                          'Line': const Icon(CupertinoIcons.graph_square, size: 18),
+                          if (_selectedSummaryMode != "Stock") 'Pie': const Icon(CupertinoIcons.chart_pie, size: 18),
+                          'List': const Icon(CupertinoIcons.list_bullet, size: 18),
                         },
                         onChanged: _handleChartViewChange,
                       ),

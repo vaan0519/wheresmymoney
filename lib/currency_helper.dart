@@ -317,3 +317,50 @@ class Converter {
     return failed;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Currency of an imported file
+// ---------------------------------------------------------------------------
+
+/// A currency named in [text]: an ISO code in capitals ("EUR", "Amount (INR)")
+/// or a symbol (€, £, ₹, $, Rs…). Ambiguous symbols mean [appCode] when it uses them.
+String? currencyInText(String text, String appCode) {
+  for (final c in allCurrencies) {
+    if (RegExp('(?<![A-Za-z])${c.code}(?![A-Za-z])').hasMatch(text)) return c.code;
+  }
+  final found = <String>[];
+  for (final c in allCurrencies) {
+    for (final s in c.symbols) {
+      final symbolLike = RegExp(r'[^A-Za-z]').hasMatch(s) || s == 'Rs';
+      if (!symbolLike || s.length > 3) continue;
+      final re = RegExp(s == 'Rs' ? r'(?<![A-Za-z])Rs\.?(?![A-Za-z])' : RegExp.escape(s));
+      if (re.hasMatch(text)) found.add(c.code);
+    }
+  }
+  if (found.isEmpty) return null;
+  if (found.contains(appCode)) return appCode;
+  return found.first;
+}
+
+/// The currency of an imported table: a currency column, a currency in a header
+/// ("Betrag (EUR)"), or symbols in the cells. Also returns the currency column, if any.
+({String? code, String? column}) detectFileCurrency(List<String> headers, List<List<dynamic>> table, String appCode) {
+  final colRe = RegExp(r'^\s*(currency|ccy|curr\.?|cur|währung|waehrung|devise|moneda|valuta|valuuta)\b', caseSensitive: false);
+  for (var i = 0; i < headers.length; i++) {
+    if (!colRe.hasMatch(headers[i])) continue;
+    final counts = <String, int>{};
+    for (final r in table.skip(1).take(200)) {
+      if (i >= r.length) continue;
+      final v = '${r[i]}'.trim().toUpperCase();
+      if (currencyByCode(v) != null) counts[v] = (counts[v] ?? 0) + 1;
+    }
+    if (counts.isNotEmpty) {
+      final best = counts.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
+      return (code: best, column: headers[i]);
+    }
+  }
+  final inHeaders = currencyInText(headers.join(' | '), appCode);
+  if (inHeaders != null) return (code: inHeaders, column: null);
+  final cells = table.skip(1).take(30).map((r) => r.map((c) => '$c').join(' ')).join(' ');
+  return (code: currencyInText(cells, appCode), column: null);
+}

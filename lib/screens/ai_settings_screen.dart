@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../ai/ai_tools.dart';
 import '../ai/ai_service.dart';
 import '../ai/cloud_ai.dart';
 import '../ai/embeddings.dart';
@@ -102,6 +103,28 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
             ),
             const SliverToBoxAdapter(child: _KeysSection()),
             const SliverToBoxAdapter(child: _ModelSection()),
+            SliverToBoxAdapter(
+              child: StatefulBuilder(
+                builder: (context, setLocal) => Section(
+                  header: 'AI assist',
+                  footer: 'After an import, AI sorts merchants the app couldn\'t categorise, suggests column mapping for '
+                      'statements and CSVs, and lets you add or recategorise transactions by typing in Ask AI. '
+                      'With a cloud key, merchant names, column headers and the first 5 rows of a file are sent; on-device AI sends nothing.',
+                  children: [
+                    SwitchTile(
+                      icon: CupertinoIcons.wand_stars,
+                      iconColor: T.purple,
+                      title: 'Let AI fill gaps',
+                      value: AiTools.assist,
+                      onChanged: (v) {
+                        AiTools.setAssist(v);
+                        setLocal(() {});
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
             SliverToBoxAdapter(
               child: Section(
                 header: 'Smart search (RAG)',

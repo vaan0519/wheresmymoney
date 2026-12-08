@@ -90,3 +90,21 @@ class CustomCategoryStorage {
     await box.write('customCategories', jsonEncode(data));
   }
 }
+
+/// Merchant → category chosen by AI (kept apart from the user's own choices,
+/// which always win, and can be cleared).
+class AiMerchantCategoryStorage {
+  static final box = GetStorage();
+
+  static Map<String, String> load() {
+    final stored = box.read('aiMerchantCategories');
+    if (stored is Map) {
+      return stored.map((k, v) => MapEntry(k.toString(), v.toString()));
+    }
+    return {};
+  }
+
+  static Future<void> save(Map<String, String> data) => box.write('aiMerchantCategories', data);
+
+  static Future<void> clear() => box.remove('aiMerchantCategories');
+}
