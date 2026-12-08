@@ -1416,7 +1416,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       final step = _labelStep(count, plotW);
       final showTrack = count <= 12;
 
-      return Padding(
+      final chart = Padding(
         padding: const EdgeInsets.only(right: 12),
         child: BarChart(
           BarChartData(
@@ -1467,37 +1467,22 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
               ),
             ),
             barTouchData: BarTouchData(
-              handleBuiltInTouches: true,
+              // Our own card at the top of the chart (like the line chart's), so no built-in tooltip.
+              handleBuiltInTouches: false,
               touchCallback: (event, resp) {
-                final i = (!event.isInterestedForInteractions || resp?.spot == null) ? -1 : resp!.spot!.touchedBarGroupIndex;
-                if (i != _touchedBar) {
-                  if (i >= 0) haptic();
-                  setState(() => _touchedBar = i);
+                final hit = resp?.spot?.touchedBarGroupIndex;
+                int next = _touchedBar;
+                if (event is FlTapUpEvent) {
+                  next = hit == null || hit == _touchedBar ? -1 : hit;
+                } else if ((event is FlPanUpdateEvent || event is FlLongPressMoveUpdate || event is FlLongPressStart) &&
+                    hit != null) {
+                  next = hit;
+                }
+                if (next != _touchedBar) {
+                  if (next >= 0) haptic();
+                  setState(() => _touchedBar = next);
                 }
               },
-              touchTooltipData: BarTouchTooltipData(
-                tooltipRoundedRadius: 12,
-                tooltipPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                tooltipMargin: 8,
-                fitInsideHorizontally: true,
-                fitInsideVertically: true,
-                getTooltipColor: (_) => T.card,
-                tooltipBorder: BorderSide(color: T.separator, width: 1),
-                getTooltipItem: (group, gi, rod, ri) {
-                  final t = types[ri];
-                  final first = ri == 0;
-                  return BarTooltipItem(
-                    first ? '${_formatTooltipTimestamp(dates[group.x])}\n' : '',
-                    TS.caption.copyWith(color: T.label2),
-                    children: [
-                      TextSpan(
-                        text: '${_typeName(t)}  ${_chartSym()}${_formatYAxisValue(rod.toY, 1)}',
-                        style: TS.money(TS.subheadStrong).copyWith(color: _getColorForType(t), fontSize: 14),
-                      ),
-                    ],
-                  );
-                },
-              ),
             ),
             barGroups: [
               for (var i = 0; i < count; i++)
@@ -1534,7 +1519,95 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           curve: Curves.easeOutCubic,
         ),
       );
+      if (_touchedBar < 0 || _touchedBar >= count) return chart;
+      const cardW = 220.0;
+      final barX = leftW + (_touchedBar + 0.5) * slot;
+      final left = (barX - cardW / 2).clamp(0.0, (box.maxWidth - cardW).clamp(0.0, double.infinity));
+      return Stack(clipBehavior: Clip.none, children: [
+        chart,
+        Positioned(
+          left: left,
+          top: -18,
+          width: cardW,
+          child: _barDetails(dates[_touchedBar], types),
+        ),
+      ]);
     });
+  }
+
+  /// The card for a tapped bar: the period's totals and each transaction with its time.
+  Widget _barDetails(DateTime bucket, List<String> types) {
+    final keyOf = _pieKey;
+    final merchants = (_lastData['Merchant'] ?? const []).map((m) => '${m ?? ''}'.trim()).toList();
+    final rows = <int>[];
+    if (keyOf != null) {
+      for (var i = 0; i < _dates.length && i < _types.length; i++) {
+        if (!_show(i) || !types.contains(_types[i])) continue;
+        if (keyOf(_dates[i]) == bucket) rows.add(i);
+      }
+    }
+    rows.sort((a, b) => _dates[a].compareTo(_dates[b]));
+    final sameDay = _selectedPeriod == '1D' || _selectedPeriod == '7D' || _selectedPeriod == '1M';
+    String timeOf(DateTime d) =>
+        sameDay ? DateFormat('HH:mm').format(d) : DateFormat('d MMM, HH:mm').format(d);
+    const maxRows = 5;
+    final i0 = _touchedBar;
+    return GestureDetector(
+      onTap: () => setState(() => _touchedBar = -1),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+        decoration: BoxDecoration(
+          color: T.card,
+          borderRadius: BorderRadius.circular(R.group),
+          border: Border.all(color: T.separator, width: 0.8),
+          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: T.dark ? 0.4 : 0.10), blurRadius: 18, offset: const Offset(0, 6))],
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Text(_formatTooltipTimestamp(bucket), style: TS.caption.copyWith(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          for (final t in types)
+            Row(children: [
+              Container(width: 7, height: 7, decoration: BoxDecoration(color: _getColorForType(t), shape: BoxShape.circle)),
+              const SizedBox(width: 6),
+              Expanded(child: Text(_typeName(t), style: TS.footnote.copyWith(color: T.label))),
+              Text('${_chartSym()}${_formatYAxisValue(_displayValuesByType[t]![i0].abs(), 1)}',
+                  style: TS.money(TS.subheadStrong).copyWith(color: _getColorForType(t), fontSize: 14)),
+            ]),
+          if (rows.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Container(height: 0.5, color: T.separator),
+            ),
+            for (final i in rows.take(maxRows))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 1.5),
+                child: Row(children: [
+                  SizedBox(
+                    width: sameDay ? 40 : 82,
+                    child: Text(timeOf(_dates[i]), style: TS.money(TS.caption).copyWith(color: T.label2)),
+                  ),
+                  Expanded(
+                    child: Text(
+                      i < merchants.length && merchants[i].isNotEmpty && merchants[i] != 'N/A' ? merchants[i] : _typeName(_types[i]),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TS.caption.copyWith(color: T.label),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text('${_chartSym()}${_formatYAxisValue(_values[i].abs(), 2)}',
+                      style: TS.money(TS.caption).copyWith(color: _getColorForType(_types[i]), fontWeight: FontWeight.w600)),
+                ]),
+              ),
+            if (rows.length > maxRows)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text('+${rows.length - maxRows} more · see List view', style: TS.caption2),
+              ),
+          ],
+        ]),
+      ),
+    );
   }
 
   Widget _lineChart(double yAxisMaxValue) {
@@ -2000,7 +2073,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       child: ListView(
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(12, 3, 12, 3),
+        padding: const EdgeInsets.fromLTRB(16, 3, 16, 3),
         children: [
           tile('All', null, T.tint, _categoryFilter == null, () => _setCategoryFilter(null)),
           for (final e in list) ...[
@@ -2190,7 +2263,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     return SizedBox(
       height: 116,
       child: LayoutBuilder(builder: (context, box) {
-        const pad = 12.0, gap = 10.0;
+        const pad = 16.0, gap = 12.0;
         final n = typeEntries.length;
         final fits = n <= 2;
         final width = fits && n > 0 ? ((box.maxWidth - pad * 2 - gap * (n - 1)) / n).clamp(100.0, 220.0) : 172.0;
@@ -2365,7 +2438,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     return Stack(
       children: [
         Container(
-          margin: const EdgeInsets.fromLTRB(Gap.page, Gap.xs, Gap.page, Gap.s),
+          margin: const EdgeInsets.fromLTRB(Gap.page, Gap.s, Gap.page, Gap.m),
           decoration: BoxDecoration(
             color: T.card,
             borderRadius: BorderRadius.circular(R.card),
@@ -2374,53 +2447,57 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           child: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 6, 6),
+                padding: const EdgeInsets.fromLTRB(18, 14, 8, 6),
                 child: Row(children: [
                   Expanded(
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onTap: _handleOpenDatePicker,
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Row(children: [
-                          Flexible(
-                            child: Text(chartTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TS.title3),
+                      child: Row(children: [
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(chartTitle, maxLines: 1, style: TS.title3),
                           ),
-                          const SizedBox(width: 4),
-                          Icon(CupertinoIcons.chevron_down, size: 14, color: T.tint),
-                        ]),
-                        const SizedBox(height: 1),
-                        Text(_selectedSummaryMode == "Stock" ? 'Stock mode · tap to pick a date' : 'Tap to pick a date',
-                            style: TS.caption),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(CupertinoIcons.chevron_down, size: 14, color: T.tint),
                       ]),
                     ),
                   ),
                   if (_selectedSummaryMode != "Stock" &&
                       (_currencies.length > 1 || (_currencies.length == 1 && _currencies.first != appCurrencyCode())))
-                    Pressable(
-                      onTap: _pickCurrencyFilter,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: _currencyFilter != null ? T.tint.withValues(alpha: 0.14) : T.fill,
-                          borderRadius: BorderRadius.circular(R.pill),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 6),
+                      child: Pressable(
+                        onTap: _pickCurrencyFilter,
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: _currencyFilter != null ? T.tint.withValues(alpha: 0.16) : T.fill,
+                            shape: BoxShape.circle,
+                          ),
+                          child: _currencyFilter == null
+                              ? Icon(CupertinoIcons.globe, size: 17, color: T.label2)
+                              : FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(5),
+                                    child: Text(_chartSym(),
+                                        style: TS.footnote.copyWith(color: T.tint, fontWeight: FontWeight.w700)),
+                                  ),
+                                ),
                         ),
-                        child: Row(mainAxisSize: MainAxisSize.min, children: [
-                          Text(_currencyFilter ?? 'All · ${appCurrencyCode()}',
-                              style: TS.footnote.copyWith(
-                                  color: _currencyFilter != null ? T.tint : T.label, fontWeight: FontWeight.w600)),
-                          const SizedBox(width: 3),
-                          Icon(CupertinoIcons.chevron_up_chevron_down, size: 12, color: T.label2),
-                        ]),
                       ),
                     ),
                   NavIconButton(icon: CupertinoIcons.ellipsis_circle, tooltip: 'Edit chart', onPressed: _openEditMenu),
                 ]),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
                 child: SizedBox(
                   width: double.infinity,
                   child: Segmented<String>(
@@ -2447,7 +2524,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
               ),
               _categoryTiles(),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
                 child: Row(
                   children: [
                     NavIconButton(icon: CupertinoIcons.chevron_left_circle_fill, tooltip: 'Previous', onPressed: canBack ? () => _navigate(-1) : null),
