@@ -1338,20 +1338,20 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   }
 
   Future<void> _openEditMenu() async {
-    final modeAction = _selectedSummaryMode == "Transaction"
-        ? const SheetAction("Set Chart Mode : 'Stock'", "Set Chart Mode : 'Stock'", icon: CupertinoIcons.graph_square)
-        : const SheetAction("Set Chart Mode : 'Transaction'", "Set Chart Mode : 'Transaction'",
-            icon: CupertinoIcons.arrow_right_arrow_left_square);
+    final modeValue = _selectedSummaryMode == "Transaction" ? "Set Chart Mode : 'Stock'" : "Set Chart Mode : 'Transaction'";
+    SheetAction<String>? extra(String v) => widget.menuActions.where((a) => a.value == v).firstOrNull;
+    final ai = extra('ai_cat'), save = extra('save'), export = extra('export');
     final v = await showIosActionSheet<String>(
       context,
       title: widget.chartName,
       message: _selectedSummaryMode == "Stock" ? 'Stock mode: each point is a closing price.' : 'Transaction mode: amounts are added up per period.',
       actions: [
-        const SheetAction('Add / Remove Transactions', 'Add / Remove Transactions', icon: CupertinoIcons.plus_slash_minus),
-        const SheetAction('Add / Remove Categories', 'Add / Remove Categories', icon: CupertinoIcons.tag),
-        const SheetAction('See Recurring Transactions', 'See Recurring Transactions', icon: CupertinoIcons.repeat),
-        modeAction,
-        ...widget.menuActions,
+        const SheetAction('Add Transaction', 'Add / Remove Transactions', icon: CupertinoIcons.plus_circle),
+        const SheetAction('Add Category', 'Add / Remove Categories', icon: CupertinoIcons.tag),
+        if (ai != null) SheetAction('Auto Categorize', ai.value, icon: CupertinoIcons.sparkles),
+        SheetAction('Set Chart Mode', modeValue, icon: CupertinoIcons.arrow_right_arrow_left_square),
+        if (save != null) SheetAction('Save', save.value, icon: CupertinoIcons.tray_arrow_down),
+        if (export != null) SheetAction('Export', export.value, icon: CupertinoIcons.square_arrow_up),
       ],
     );
     if (v == null) return;

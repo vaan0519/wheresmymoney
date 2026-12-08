@@ -1004,7 +1004,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _handleSavedChartMenu(String name) async {
     final v = await showIosActionSheet<String>(context, title: name, actions: const [
       SheetAction('Open', 'open', icon: CupertinoIcons.chart_bar_alt_fill, isDefault: true),
-      SheetAction('Export as CSV', 'export', icon: CupertinoIcons.square_arrow_up),
+      SheetAction('Export', 'export', icon: CupertinoIcons.square_arrow_up),
       SheetAction('Delete', 'delete', icon: CupertinoIcons.delete, destructive: true),
     ]);
     if (v == 'open') await _handleOpenSavedChart(name);
@@ -1014,9 +1014,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// Chart actions that live in the chart's ⋯ menu (next to Add / Remove Transactions).
   static const _chartActions = [
-    SheetAction('Save Chart', 'save', icon: CupertinoIcons.tray_arrow_down),
-    SheetAction('Export as CSV', 'export', icon: CupertinoIcons.square_arrow_up),
-    SheetAction('Fix Merchants & Categories with AI', 'ai_cat', icon: CupertinoIcons.sparkles),
+    SheetAction('Save', 'save', icon: CupertinoIcons.tray_arrow_down),
+    SheetAction('Export', 'export', icon: CupertinoIcons.square_arrow_up),
+    SheetAction('Auto Categorize', 'ai_cat', icon: CupertinoIcons.sparkles),
   ];
 
   Future<void> _chartAction(String v) async {
