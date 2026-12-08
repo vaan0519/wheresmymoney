@@ -19,7 +19,7 @@ dependencies:
   intl: ^0.20.2
   csv: ^5.0.2
   spreadsheet_decoder: ^2.3.0
-  syncfusion_flutter_pdf: ^35.2.17  # reads text from PDF bank statements
+  syncfusion_flutter_pdf: 33.2.13  # reads text from PDF bank statements (newer needs xml 7, spreadsheet_decoder uses xml 6)
 
   get_storage: ^2.0.3
   flutter_sms_inbox: ^1.0.3
