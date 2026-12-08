@@ -1420,7 +1420,6 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       final slot = plotW / (count == 0 ? 1 : count);
       final rodW = ((slot * (count <= 12 ? 0.62 : 0.72)) / types.length - (types.length > 1 ? 1.5 : 0)).clamp(2.0, 22.0);
       final step = _labelStep(count, plotW);
-      final showTrack = count <= 12;
 
       final chart = Padding(
         padding: const EdgeInsets.only(right: 12),
@@ -1509,11 +1508,6 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                             begin: Alignment.bottomCenter,
                             end: Alignment.topCenter,
                             colors: [c.withValues(alpha: dim ? 0.18 : 0.55), c.withValues(alpha: dim ? 0.35 : 1)],
-                          ),
-                          backDrawRodData: BackgroundBarChartRodData(
-                            show: showTrack,
-                            toY: maxY,
-                            color: T.fill.withValues(alpha: 0.35),
                           ),
                         );
                       }(),
