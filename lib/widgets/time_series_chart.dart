@@ -280,6 +280,10 @@ class TimeSeriesChart extends StatefulWidget {
   /// the chart re-reads them without losing its period, view or selection.
   final int categoriesVersion;
 
+  /// More actions for the chart's ⋯ menu (save, export…), handled by [onMenuAction].
+  final List<SheetAction<String>> menuActions;
+  final Future<void> Function(String action)? onMenuAction;
+
   const TimeSeriesChart({
     super.key,
     required this.data,
@@ -287,6 +291,8 @@ class TimeSeriesChart extends StatefulWidget {
     required this.summaryMode,
     this.onChanged,
     this.categoriesVersion = 0,
+    this.menuActions = const [],
+    this.onMenuAction,
   });
   @override
   State<TimeSeriesChart> createState() => _TimeSeriesChartState();
@@ -674,7 +680,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         for (var extraKey in extraKeys) {
           var extraValue = data[extraKey]?[idx];
           if (extraValue != null) {
-            String formatted = "$extraValue\n(${_chartSym()}. ${_values[idx]})";
+            String formatted = "$extraValue\n(${_chartSym()}${_values[idx]})";
             if (alignedExtras[extraKey]![bucketKey] == null) {
               alignedExtras[extraKey]![bucketKey] = [formatted];
             } else if (alignedExtras[extraKey]![bucketKey] is List) {
@@ -903,7 +909,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             'Timestamp': _formatTimestamp(filteredDates[i]),
             'rawDate': filteredDates[i],
             'rawTimestamp': filteredDates[i],
-            'Value': "${_chartSym()}. ${_selectedSummaryMode != "Stock"? _formatYAxisValue(filteredValues[i], 2): filteredValues[i]}",
+            'Value': "${_chartSym()}${_selectedSummaryMode != "Stock"? _formatYAxisValue(filteredValues[i], 2): filteredValues[i]}",
             'Type': type,
           };
           if (_selectedPeriod == '1D') {
@@ -1344,9 +1350,15 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         const SheetAction('Add / Remove Categories', 'Add / Remove Categories', icon: CupertinoIcons.tag),
         const SheetAction('See Recurring Transactions', 'See Recurring Transactions', icon: CupertinoIcons.repeat),
         modeAction,
+        ...widget.menuActions,
       ],
     );
-    if (v != null) await _handleEditChartMenuSelection(v);
+    if (v == null) return;
+    if (widget.menuActions.any((a) => a.value == v)) {
+      await widget.onMenuAction?.call(v);
+      return;
+    }
+    await _handleEditChartMenuSelection(v);
   }
 
   Widget _lineChart(double yAxisMaxValue) {
@@ -1781,7 +1793,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           onTap: tap,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: BoxDecoration(
               color: on ? c.withValues(alpha: T.dark ? 0.22 : 0.14) : T.card2,
               borderRadius: BorderRadius.circular(R.pill),
@@ -1801,11 +1813,11 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         );
     Color colorOf(String k) => k == 'Uncategorised' ? T.gray : T.forCategory(k);
     return SizedBox(
-      height: 44,
+      height: 34,
       child: ListView(
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        padding: const EdgeInsets.fromLTRB(12, 3, 12, 3),
         children: [
           tile('All', null, T.tint, _categoryFilter == null, () => _setCategoryFilter(null)),
           for (final e in list) ...[
@@ -1993,7 +2005,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     final typeEntries = _displayValuesByType.entries.toList();
     // Up to two tiles share the width, centred (nothing to scroll); three or more scroll.
     return SizedBox(
-      height: 142,
+      height: 116,
       child: LayoutBuilder(builder: (context, box) {
         const pad = 12.0, gap = 10.0;
         final n = typeEntries.length;
@@ -2069,7 +2081,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               width: width,
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
               decoration: BoxDecoration(
                 color: selected ? c.withValues(alpha: T.dark ? 0.16 : 0.10) : T.card2,
                 borderRadius: BorderRadius.circular(R.group),
@@ -2100,12 +2112,12 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                       stock
                           ? '${_formatYAxisValue(change, 1)} (${_formatYAxisValue(percentChange, 1)}%)'
                           : '${_chartSym()}${_formatYAxisValue(sum, 1)}',
-                      style: TS.money(TS.headline).copyWith(fontSize: 19, fontWeight: FontWeight.w700),
+                      style: TS.money(TS.headline).copyWith(fontSize: 17, fontWeight: FontWeight.w700),
                     ),
                   ),
                   Text(labels[stock ? 'change' : 'total']!.replaceAll(':', ''),
                       maxLines: 1, overflow: TextOverflow.ellipsis, style: TS.caption2.copyWith(fontWeight: FontWeight.w400)),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 2),
                   stat(labels[stock ? 'high' : 'max']!.replaceAll(':', ''), stock ? max.toString() : _formatYAxisValue(max, 1)),
                   stat(labels[stock ? 'low' : 'avg']!.replaceAll(':', ''), stock ? low.toString() : _formatYAxisValue(avg, 1)),
                 ],
@@ -2116,7 +2128,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
         if (fits) {
           return Padding(
-            padding: const EdgeInsets.fromLTRB(pad, 4, pad, 12),
+            padding: const EdgeInsets.fromLTRB(pad, 2, pad, 8),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -2132,7 +2144,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           controller: _scrollController,
           scrollDirection: Axis.horizontal,
           physics: const BouncingScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(pad, 4, pad, 12),
+          padding: const EdgeInsets.fromLTRB(pad, 2, pad, 8),
           itemCount: n,
           separatorBuilder: (_, __) => const SizedBox(width: gap),
           itemBuilder: (context, i) => tileAt(i),

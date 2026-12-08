@@ -1012,19 +1012,19 @@ class _HomeScreenState extends State<HomeScreen> {
     if (v == 'delete') await _handleDeleteSavedChart(name);
   }
 
-  Future<void> _overviewMenu() async {
-    final v = await showIosActionSheet<String>(context, title: appBarTitle, actions: const [
-      SheetAction('Save Chart', 'save', icon: CupertinoIcons.tray_arrow_down),
-      SheetAction('Export as CSV', 'export', icon: CupertinoIcons.square_arrow_up),
-      SheetAction('Fix Merchants & Categories with AI', 'ai_cat', icon: CupertinoIcons.sparkles),
-      SheetAction('Open Another Chart', 'charts', icon: CupertinoIcons.square_stack_3d_up),
-    ]);
+  /// Chart actions that live in the chart's ⋯ menu (next to Add / Remove Transactions).
+  static const _chartActions = [
+    SheetAction('Save Chart', 'save', icon: CupertinoIcons.tray_arrow_down),
+    SheetAction('Export as CSV', 'export', icon: CupertinoIcons.square_arrow_up),
+    SheetAction('Fix Merchants & Categories with AI', 'ai_cat', icon: CupertinoIcons.sparkles),
+  ];
+
+  Future<void> _chartAction(String v) async {
     if (v == 'ai_cat') {
       if (importSource == "sms") await _aiReadSms(manual: true);
       await _aiCategorize(manual: true);
     }
     if (v == 'save') await _handleSaveChart();
-    if (v == 'charts') _scaffoldKey.currentState?.openDrawer();
     if (v == 'export') {
       final rows = csvData == "No data imported." ? "" : csvData;
       if (rows.isEmpty && !_hasCustom) {
@@ -1102,7 +1102,6 @@ class _HomeScreenState extends State<HomeScreen> {
         middle: Text(appBarTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           NavIconButton(icon: CupertinoIcons.sparkles, tooltip: 'Ask AI', onPressed: _openAsk),
-          NavIconButton(icon: CupertinoIcons.ellipsis_circle, tooltip: 'More', onPressed: _overviewMenu),
         ]),
       ),
       drawer: HomeDrawer(
@@ -1147,6 +1146,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 data: _dataForChart(),
                 summaryMode: selectedSummaryMode,
                 categoriesVersion: _categoriesVersion,
+                menuActions: _chartActions,
+                onMenuAction: _chartAction,
                 onChanged: () => setState(_rebuildLedger),
               ),
             ),
