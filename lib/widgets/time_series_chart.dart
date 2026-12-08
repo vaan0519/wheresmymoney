@@ -1903,8 +1903,7 @@ class _CustomTransactionsScreenState extends State<CustomTransactionsScreen> {
       });
     final extraCols = widget.existingColumns.where((c) => !['Timestamp', 'Type', 'Value'].contains(c)).toList();
 
-    return AdBackScope(
-      ads: false,
+    return BackScope(
       onBack: () async {
         await _save();
         return true;
@@ -2128,7 +2127,7 @@ class _AddCustomTransactionScreenState extends State<AddCustomTransactionScreen>
 
   @override
   Widget build(BuildContext context) {
-    return AdBackScope(
+    return BackScope(
       child: IosPage(
         title: "New Transaction",
         actions: [
@@ -2309,8 +2308,7 @@ class _CustomCategoriesScreenState extends State<CustomCategoriesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return AdBackScope(
-      ads: false,
+    return BackScope(
       onBack: () async {
         await CustomCategoryStorage.save(customCategories);
         return true;

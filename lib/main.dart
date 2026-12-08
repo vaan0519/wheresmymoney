@@ -1,19 +1,16 @@
 import 'dart:async';
-import 'dart:math';
+import 'dart:math' show Random;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get_storage/get_storage.dart';
-import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-import 'adaptive_banner_ad.dart';
 import 'ai/ai_service.dart';
 import 'app_lock.dart';
 import 'background_service.dart';
 import 'currency_helper.dart';
 import 'globals.dart';
-import 'interstitial_ad_manager.dart';
 import 'notifications_service.dart';
 import 'screens/home_shell.dart';
 import 'theme.dart';
@@ -41,10 +38,6 @@ Future<void> main() async {
 }
 
 Future<void> _startServices() async {
-  try {
-    MobileAds.instance.initialize(); // adaptive banner ads
-    AdManager.loadRewardedInterstitialAd(); // rewarded interstitial ads
-  } catch (_) {}
   unawaited(ai.load());
   try {
     await initializeNotifications();
@@ -93,8 +86,6 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
-  double _adBannerHeight = 60;
-
   @override
   void initState() {
     super.initState();
@@ -128,43 +119,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
         scaffoldMessengerKey: scaffoldMessengerKey,
         theme: AppTheme.build(),
         home: const AppLockGate(child: HomeScreen()),
-        builder: (context, child) {
-          // The banner ad sits at the bottom (above the system bar); the app gets the space above it.
-          final mq = MediaQuery.of(context);
-          final reserved = _adBannerHeight + mq.padding.bottom;
-          return ColoredBox(
-            color: T.bg,
-            child: Stack(
-              children: [
-                Padding(
-                  padding: EdgeInsets.only(bottom: reserved),
-                  child: MediaQuery(
-                    data: mq.copyWith(
-                      padding: mq.padding.copyWith(bottom: 0),
-                      viewPadding: mq.viewPadding.copyWith(bottom: 0),
-                      viewInsets: mq.viewInsets.copyWith(bottom: max(0.0, mq.viewInsets.bottom - reserved)),
-                    ),
-                    child: child!,
-                  ),
-                ),
-                Positioned(
-                  bottom: mq.padding.bottom,
-                  left: 0,
-                  right: 0,
-                  child: Center(
-                    child: AdaptiveBannerAdWidget(
-                      onAdHeightChanged: (height) {
-                        if (height != _adBannerHeight) {
-                          setState(() => _adBannerHeight = height);
-                        }
-                      },
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
+        builder: (context, child) => ColoredBox(color: T.bg, child: child!),
       ),
     );
   }

@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../currency_helper.dart';
-import '../interstitial_ad_manager.dart';
 import '../theme.dart';
 
 /// Light tap feedback, like iOS.
@@ -72,34 +71,32 @@ class Money {
 }
 
 // ----------------------------------------------------------------------------
-// Back button that may show the "support us" ad first (as before, every 3rd time)
+// Back handling
 // ----------------------------------------------------------------------------
 
-/// Wraps a screen so the back gesture/button first runs [AdManager.showExitAdIfNeeded],
-/// then leaves the screen. [onBack] (optional) runs first and can return a result.
-class AdBackScope extends StatefulWidget {
+/// Runs [onBack] (e.g. save) before leaving the screen and pops with its result.
+/// Without [onBack] it does nothing, so the iOS swipe-back gesture keeps working.
+class BackScope extends StatefulWidget {
   final Widget child;
   final Future<Object?> Function()? onBack;
-  final bool ads;
-  const AdBackScope({super.key, required this.child, this.onBack, this.ads = true});
+  const BackScope({super.key, required this.child, this.onBack});
 
   @override
-  State<AdBackScope> createState() => _AdBackScopeState();
+  State<BackScope> createState() => _BackScopeState();
 }
 
-class _AdBackScopeState extends State<AdBackScope> {
+class _BackScopeState extends State<BackScope> {
   bool _leaving = false;
 
   @override
   Widget build(BuildContext context) {
+    if (widget.onBack == null) return widget.child;
     return PopScope<Object?>(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop || _leaving) return;
         _leaving = true;
-        Object? out;
-        if (widget.onBack != null) out = await widget.onBack!();
-        if (widget.ads && context.mounted) await AdManager.showExitAdIfNeeded(context);
+        final out = await widget.onBack!();
         if (context.mounted) Navigator.of(context).pop(out);
         _leaving = false;
       },

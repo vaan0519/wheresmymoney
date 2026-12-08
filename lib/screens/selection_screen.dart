@@ -77,7 +77,7 @@ class _SelectionScreenState extends State<SelectionScreen> {
   Widget build(BuildContext context) {
     final none = selectedAccounts.isEmpty && selectedCards.isEmpty;
     final count = selectedAccounts.length + selectedCards.length;
-    return AdBackScope(
+    return BackScope(
       child: LargeTitlePage(
         title: "Accounts & Cards",
         actions: [

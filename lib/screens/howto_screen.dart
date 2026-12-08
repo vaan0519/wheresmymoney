@@ -101,7 +101,7 @@ class _HowToScreenState extends State<HowToScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return AdBackScope(
+    return BackScope(
       child: LargeTitlePage(
         title: "How To",
         slivers: [

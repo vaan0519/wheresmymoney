@@ -359,7 +359,7 @@ class _MapperScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AdBackScope(
+    return BackScope(
       child: LargeTitlePage(
         title: title,
         bottomBar: BottomActionBar(children: [

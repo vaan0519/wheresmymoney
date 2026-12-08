@@ -28,8 +28,6 @@ dependencies:
   flutter_local_notifications: ^19.0.0
   flutter_background_service: ^5.1.0
 
-  google_mobile_ads: ^9.2.0
-
   # For links in How-To page and opening API key pages
   url_launcher: ^6.2.5
 

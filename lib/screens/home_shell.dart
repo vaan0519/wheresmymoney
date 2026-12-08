@@ -12,7 +12,6 @@ import '../ai/rag/ledger.dart';
 import '../currency_helper.dart';
 import '../globals.dart';
 import '../import/table_tools.dart';
-import '../interstitial_ad_manager.dart';
 import '../theme.dart';
 import '../transaction_parser.dart' show TransactionParser;
 import '../ui/ios.dart';
@@ -439,16 +438,39 @@ class _HomeScreenState extends State<HomeScreen> {
     _snack('Saved "$csvName".');
   }
 
+  /// Makes sure the app may read SMS. When Android refuses without asking (apps
+  /// installed from an APK file on Android 13+ get SMS as a "restricted setting",
+  /// or the user tapped "Don't allow" twice), explains how to allow it and opens
+  /// the app's settings page.
+  Future<bool> _ensureSmsPermission() async {
+    var status = await Permission.sms.status;
+    if (status.isGranted) return true;
+    if (!status.isPermanentlyDenied && !status.isRestricted) {
+      status = await Permission.sms.request();
+      if (status.isGranted) return true;
+    }
+    if (!mounted) return false;
+    final open = await showIosConfirm(
+      context,
+      title: "Allow SMS Access",
+      message: "Android didn't let Where's My Money read your bank SMS.\n\n"
+          "1. Tap Open Settings.\n"
+          "2. If SMS shows as a restricted setting: tap ⋮ (top right) → Allow restricted settings, and confirm.\n"
+          "3. Open Permissions → SMS → Allow.\n"
+          "4. Come back and tap Bank SMS again.\n\n"
+          "Your messages are read on this phone only.",
+      confirm: "Open Settings",
+      cancel: "Not Now",
+    );
+    if (open) await openAppSettings();
+    return false;
+  }
+
   Future<void> _handleImportFromSMS() async {
+    if (!await _ensureSmsPermission()) return;
     setState(() => selectedSummaryMode = "Transaction");
 
     await _withBusy(() async {
-      var smsPermissionGranted = await Permission.sms.isGranted;
-      if (!smsPermissionGranted) {
-        _snack("Please provide SMS permission for this feature to work.");
-        await Permission.sms.request();
-      }
-
       List<Map<String, String>> transactions = await TransactionParser.fetchTransactions();
       if (!mounted) return;
       final result = await Navigator.push(
@@ -874,7 +896,6 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() => _tab = 0);
       return;
     }
-    await AdManager.showExitAdIfNeeded(context);
     await SystemNavigator.pop();
   }
 

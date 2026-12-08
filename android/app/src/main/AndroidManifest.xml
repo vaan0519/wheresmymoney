@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.READ_SMS" />
-    <uses-permission android:name="android.permission.INTERNET"/> <!-- Ads, BYOK AI APIs, on-device model download -->
+    <uses-permission android:name="android.permission.INTERNET"/> <!-- BYOK AI APIs, exchange rates, on-device model download -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -52,9 +52,6 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-        <meta-data
-            android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-7275676428111858~1377308610"/>
 
         <uses-library android:name="org.apache.http.legacy" android:required="false"/>
         <!-- Optional GPU acceleration for the on-device AI model -->
