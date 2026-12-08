@@ -264,12 +264,30 @@ class TimeSeriesChart extends StatefulWidget {
   /// Called after the user changes custom transactions or categories in the chart.
   final VoidCallback? onChanged;
 
-  const TimeSeriesChart({super.key, required this.data, required this.chartName, required this.summaryMode, this.onChanged});
+  /// Bumped when categories change outside the chart (e.g. AI filled them in):
+  /// the chart re-reads them without losing its period, view or selection.
+  final int categoriesVersion;
+
+  const TimeSeriesChart({
+    super.key,
+    required this.data,
+    required this.chartName,
+    required this.summaryMode,
+    this.onChanged,
+    this.categoriesVersion = 0,
+  });
   @override
   State<TimeSeriesChart> createState() => _TimeSeriesChartState();
 }
 
 class _TimeSeriesChartState extends State<TimeSeriesChart> {
+  @override
+  void didUpdateWidget(covariant TimeSeriesChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.categoriesVersion != widget.categoriesVersion && _dates.isNotEmpty) {
+      _updateDisplayData();
+    }
+  }
 
   /* IMP:
     initState (IMP Called whenever new chart is loaded for example from SMS, CSV, Bank statement, New or Saved chart.
@@ -309,6 +327,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   Map<String, List> _lastData = {}; // the data with Category/Recurring, for the pie
   int _pieTouched = -1;
   DateTime? _periodStart;
+  // The shown period's buckets, so the pie counts exactly what the tiles and line count.
+  Set<DateTime> _pieBuckets = {};
+  DateTime Function(DateTime)? _pieKey;
   Set<String> _selectedTypes = {};
 
   String _selectedSummaryMode = 'Transaction';
@@ -586,6 +607,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     _displayDatesByType.clear();
     _displayValuesByType.clear();
     _displayExtrasByType.clear();
+    _pieBuckets = timestamps.toSet();
+    _pieKey = keyGenerator;
 
     _types.toSet().forEach((type) {
       // Collect indices for this type.
@@ -812,6 +835,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     _getAggregationParams(_selectedPeriod, currentDate);
     _lastData = newData.isEmpty ? widget.data : newData;
     _periodStart = params.startDate;
+    _pieTouched = -1;
     _aggregateByType(
       _generateTimestamps(params.startDate,
           interval: 1, count: params.count, type: params.type),
@@ -1614,59 +1638,64 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     );
   }
 
-  /// End of the shown period (start comes from the aggregation).
-  DateTime _periodEnd(DateTime start) => switch (_selectedPeriod) {
-        '1D' => DateTime(start.year, start.month, start.day + 1),
-        '7D' => DateTime(start.year, start.month, start.day + 7),
-        '1M' => DateTime(start.year, start.month + 1, 1),
-        '1Y' => DateTime(start.year + 1, 1, 1),
-        _ => DateTime(start.year + 5, 1, 1),
-      };
+  String _typeName(String type) =>
+      type.toLowerCase() == "debit" ? "Outflow" : (type.toLowerCase() == "credit" ? "Income" : type);
 
-  /// Pie of the shown period: money out by category (or, without Credit/Debit, values by type).
+  /// Pie of the shown period (1D/7D/1M/1Y/5Y and ‹ › navigation), split by category,
+  /// for the tiles selected above (Income, Outflow…). Same totals as the tiles.
   Widget _pieView() {
-    final d = _lastData;
-    final dates = (d['dates'] ?? const []).cast<DateTime>();
-    final values = (d['values'] ?? const []).map((v) => (v as num).toDouble()).toList();
-    final types = (d['types'] ?? const []).map((t) => '$t').toList();
-    final cats = (d['Category'] ?? const []).map((c) => '$c').toList();
-    final start = _periodStart;
-    if (start == null || dates.isEmpty) {
+    final keyOf = _pieKey;
+    final cats = (_lastData['Category'] ?? const []).map((c) => '$c').toList();
+    final selected = _types.toSet().where(_selectedTypes.contains).toList();
+    if (keyOf == null || _dates.isEmpty) {
       return Center(child: Text('Nothing to show', style: TS.subhead.copyWith(color: T.label2)));
     }
-    final end = _periodEnd(start);
-    final byDebit = types.any((t) => t.toLowerCase() == 'debit');
-    final sums = <String, double>{};
-    for (var i = 0; i < dates.length && i < values.length && i < types.length; i++) {
-      if (dates[i].isBefore(start) || !dates[i].isBefore(end)) continue;
-      String key;
-      if (byDebit) {
-        if (types[i].toLowerCase() != 'debit') continue;
-        key = i < cats.length ? cats[i] : 'N/A';
-        if (key == 'N/A' || key == 'null' || key.isEmpty) key = 'Uncategorised';
-      } else {
-        if (!_selectedTypes.contains(types[i])) continue;
-        key = types[i];
-      }
-      sums[key] = (sums[key] ?? 0) + values[i].abs();
-    }
-    if (sums.isEmpty) {
+    if (selected.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(Gap.xl),
-          child: Text(byDebit ? 'No money out in this period' : 'Nothing in this period',
+          child: Text('Select Income, Outflow or another tile above to see it by category.',
               style: TS.subhead.copyWith(color: T.label2), textAlign: TextAlign.center),
         ),
       );
     }
-    var entries = sums.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    final multi = selected.length > 1;
+    final sums = <String, double>{};
+    final colorKey = <String, String>{};
+    for (var i = 0; i < _dates.length && i < _values.length && i < _types.length; i++) {
+      if (!_selectedTypes.contains(_types[i])) continue;
+      if (!_pieBuckets.contains(keyOf(_dates[i]))) continue;
+      var cat = i < cats.length ? cats[i] : 'N/A';
+      if (cat == 'N/A' || cat == 'NA' || cat == 'null' || cat.isEmpty) cat = 'Uncategorised';
+      final key = multi ? '$cat · ${_typeName(_types[i])}' : cat;
+      colorKey[key] = cat;
+      sums[key] = (sums[key] ?? 0) + _values[i];
+    }
+    sums.removeWhere((k, v) => v.abs() < 0.005);
+    if (sums.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(Gap.xl),
+          child: Text('No ${selected.map(_typeName).join(' or ').toLowerCase()} in this period',
+              style: TS.subhead.copyWith(color: T.label2), textAlign: TextAlign.center),
+        ),
+      );
+    }
+    var entries = sums.entries.map((e) => MapEntry(e.key, e.value.abs())).toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
     if (entries.length > 8) {
       final rest = entries.sublist(7).fold(0.0, (a, e) => a + e.value);
       entries = [...entries.take(7), MapEntry('Other', rest)];
+      colorKey['Other'] = 'Other';
     }
     final total = entries.fold(0.0, (a, e) => a + e.value);
-    Color colorOf(String k) => byDebit ? (k == 'Uncategorised' || k == 'Other' ? T.gray : T.forCategory(k)) : _getColorForType(k);
+    Color colorOf(String k) {
+      final c = colorKey[k] ?? k;
+      return c == 'Uncategorised' || c == 'Other' ? T.gray : T.forCategory(c);
+    }
     final sym = getPrimaryCurrencySymbol();
+    final centreLabel = selected.map(_typeName).join(' + ');
+    if (_pieTouched >= entries.length) _pieTouched = -1;
 
     return LayoutBuilder(builder: (context, box) {
       final pieSize = (box.maxHeight * 0.52).clamp(120.0, 240.0);
@@ -1704,7 +1733,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             ),
             Column(mainAxisSize: MainAxisSize.min, children: [
               Text(
-                _pieTouched >= 0 && _pieTouched < entries.length ? entries[_pieTouched].key : (byDebit ? 'Money out' : 'Total'),
+                _pieTouched >= 0 && _pieTouched < entries.length ? entries[_pieTouched].key : centreLabel,
                 style: TS.caption,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,

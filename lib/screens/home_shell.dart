@@ -138,6 +138,13 @@ class _HomeScreenState extends State<HomeScreen> {
       stockMode: selectedSummaryMode == "Stock",
     );
     _hasCustom = CustomTransactionStorage.load(appBarTitle).isNotEmpty;
+    // Whatever chart is open (imported, saved, restored at start, edited): let AI
+    // fill missing categories in the background when Ask AI is set up and allowed.
+    if (_ledger.txns.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _aiCategorize();
+      });
+    }
   }
 
   Map<String, List<dynamic>> _dataForChart() {
@@ -388,8 +395,6 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() {
       _chartChanged();
     });
-    // Fill category gaps with AI in the background (if set up).
-    WidgetsBinding.instance.addPostFrameCallback((_) => _aiCategorize());
   }
 
   /// Converts amounts of an imported file from its currency (per row) to the
@@ -432,6 +437,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   bool _categorizing = false;
+  int _categoriesVersion = 0;
+
+  /// Merchants AI was already asked about in this session (so a merchant it
+  /// couldn't place isn't sent again on every chart change).
+  final Set<String> _aiAsked = {};
 
   /// Lets AI pick categories for merchants nothing else knows.
   Future<void> _aiCategorize({bool manual = false}) async {
@@ -444,7 +454,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!manual && !AiTools.assist) return;
     final known = AiMerchantCategoryStorage.load();
     final todo = _ledger.txns
-        .where((t) => t.category == 'Other' && t.merchant.isNotEmpty && !known.containsKey(t.merchant))
+        .where((t) =>
+            t.category == 'Other' &&
+            t.merchant.isNotEmpty &&
+            !known.containsKey(t.merchant) &&
+            (manual || !_aiAsked.contains(t.merchant)))
         .map((t) => t.merchant)
         .toSet()
         .take(manual ? 400 : 200)
@@ -454,6 +468,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     _categorizing = true;
+    _aiAsked.addAll(todo);
     _snack('✨ AI is sorting ${todo.length} merchants into categories…');
     try {
       final cats = [...allCategories.where((c) => c != 'N/A'), ...CustomCategoryStorage.load()];
@@ -461,7 +476,13 @@ class _HomeScreenState extends State<HomeScreen> {
       if (res.isNotEmpty) {
         known.addAll(res);
         await AiMerchantCategoryStorage.save(known);
-        if (mounted) setState(_chartChanged);
+        // Refresh categories in place: the open chart keeps its period, view and selection.
+        if (mounted) {
+          setState(() {
+            _categoriesVersion++;
+            _rebuildLedger();
+          });
+        }
         _snack('✨ AI categorised ${res.length} merchants. Tap a category in List view to change it.');
       } else if (manual) {
         _snack("AI couldn't categorise them this time. Try again or use another model.");
@@ -984,7 +1005,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openSettings() => Navigator.push(
-      context, MaterialPageRoute(builder: (_) => SettingsView(onChanged: _currencyChanged, showBack: true)));
+          context, MaterialPageRoute(builder: (_) => SettingsView(onChanged: _currencyChanged, showBack: true)))
+      .then((_) {
+        // AI may have just been set up or "Let AI fill gaps" turned on.
+        if (mounted) _aiCategorize();
+      });
 
   /// Closes the side menu, then runs [action] (the menu's items).
   void Function() _fromDrawer(FutureOr<void> Function() action) => () {
@@ -1063,6 +1088,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 chartName: appBarTitle,
                 data: _dataForChart(),
                 summaryMode: selectedSummaryMode,
+                categoriesVersion: _categoriesVersion,
                 onChanged: () => setState(_rebuildLedger),
               ),
             ),
