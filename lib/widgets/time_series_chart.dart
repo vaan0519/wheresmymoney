@@ -868,6 +868,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     _applyFilters();
     _periodStart = params.startDate;
     _pieTouched = -1;
+    _touchedBar = -1;
     _aggregateByType(
       _generateTimestamps(params.startDate,
           interval: 1, count: params.count, type: params.type),
@@ -1361,6 +1362,181 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     await _handleEditChartMenuSelection(v);
   }
 
+  /// Short x-axis label for a bucket of the shown period.
+  String _axisLabel(DateTime d) => switch (_selectedPeriod) {
+        '1D' => DateFormat('HH:mm').format(d),
+        '7D' => DateFormat('EEE').format(d),
+        '1M' => '${d.day}',
+        '1Y' => DateFormat('MMM').format(d),
+        _ => DateFormat("MMM ''yy").format(d),
+      };
+
+  /// Every how many buckets an x label fits without touching its neighbours.
+  int _labelStep(int count, double width) {
+    if (count <= 0 || width <= 0) return 1;
+    final labelW = switch (_selectedPeriod) { '1D' => 40.0, '5Y' => 52.0, '1M' => 24.0, _ => 32.0 };
+    final perBar = width / count;
+    var step = (labelW / perBar).ceil().clamp(1, count);
+    // Round to steps people read easily.
+    for (final nice in switch (_selectedPeriod) {
+      '1D' => const [1, 2, 3, 4, 6, 12],
+      '1M' => const [1, 2, 5, 7, 10, 15],
+      '5Y' => const [1, 2, 3, 6, 12, 24],
+      _ => const [1, 2, 3, 4, 6],
+    }) {
+      if (nice >= step) return nice;
+    }
+    return step;
+  }
+
+  int _touchedBar = -1;
+
+  /// Amounts per period bucket as rounded bars, one per selected tile (Outflow, Income…).
+  Widget _barChart() {
+    final types = _displayDatesByType.keys.where(_selectedTypes.contains).toList();
+    if (types.isEmpty) {
+      return Center(child: Text('Select a tile below to see it', style: TS.subhead.copyWith(color: T.label2)));
+    }
+    final dates = _displayDatesByType[types.first]!;
+    final count = dates.length;
+    var maxV = 0.0;
+    for (final t in types) {
+      for (final v in _displayValuesByType[t]!) {
+        if (v.abs() > maxV) maxV = v.abs();
+      }
+    }
+    final maxY = maxV <= 0 ? 1.0 : maxV * 1.18;
+    final axisStyle = TS.money(TS.caption2).copyWith(fontWeight: FontWeight.w400);
+    const leftW = 40.0;
+
+    return LayoutBuilder(builder: (context, box) {
+      final plotW = box.maxWidth - leftW - 12;
+      final slot = plotW / (count == 0 ? 1 : count);
+      final rodW = ((slot * (count <= 12 ? 0.62 : 0.72)) / types.length - (types.length > 1 ? 1.5 : 0)).clamp(2.0, 22.0);
+      final step = _labelStep(count, plotW);
+      final showTrack = count <= 12;
+
+      return Padding(
+        padding: const EdgeInsets.only(right: 12),
+        child: BarChart(
+          BarChartData(
+            maxY: maxY,
+            minY: 0,
+            alignment: BarChartAlignment.spaceAround,
+            groupsSpace: 0,
+            borderData: FlBorderData(show: true, border: Border(bottom: BorderSide(color: T.separator, width: 1))),
+            gridData: FlGridData(
+              show: true,
+              drawVerticalLine: false,
+              horizontalInterval: maxY / 4,
+              getDrawingHorizontalLine: (v) => FlLine(color: T.separator.withValues(alpha: 0.6), strokeWidth: 0.5, dashArray: [4, 4]),
+            ),
+            titlesData: FlTitlesData(
+              topTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+              rightTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+              leftTitles: AxisTitles(
+                sideTitles: SideTitles(
+                  showTitles: true,
+                  reservedSize: leftW,
+                  interval: maxY / 4,
+                  getTitlesWidget: (v, meta) {
+                    if (v <= 0 || v >= maxY * 0.999) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Text(_formatYAxisValue(v, 0), style: axisStyle, textAlign: TextAlign.right),
+                    );
+                  },
+                ),
+              ),
+              bottomTitles: AxisTitles(
+                sideTitles: SideTitles(
+                  showTitles: true,
+                  reservedSize: 24,
+                  getTitlesWidget: (v, meta) {
+                    final i = v.toInt();
+                    if (i < 0 || i >= count || i % step != 0) return const SizedBox.shrink();
+                    return SideTitleWidget(
+                      meta: meta,
+                      space: 6,
+                      child: Text(_axisLabel(dates[i]),
+                          style: axisStyle.copyWith(
+                              color: i == _touchedBar ? T.label : null, fontWeight: i == _touchedBar ? FontWeight.w600 : null)),
+                    );
+                  },
+                ),
+              ),
+            ),
+            barTouchData: BarTouchData(
+              handleBuiltInTouches: true,
+              touchCallback: (event, resp) {
+                final i = (!event.isInterestedForInteractions || resp?.spot == null) ? -1 : resp!.spot!.touchedBarGroupIndex;
+                if (i != _touchedBar) {
+                  if (i >= 0) haptic();
+                  setState(() => _touchedBar = i);
+                }
+              },
+              touchTooltipData: BarTouchTooltipData(
+                tooltipRoundedRadius: 12,
+                tooltipPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                tooltipMargin: 8,
+                fitInsideHorizontally: true,
+                fitInsideVertically: true,
+                getTooltipColor: (_) => T.card,
+                tooltipBorder: BorderSide(color: T.separator, width: 1),
+                getTooltipItem: (group, gi, rod, ri) {
+                  final t = types[ri];
+                  final first = ri == 0;
+                  return BarTooltipItem(
+                    first ? '${_formatTooltipTimestamp(dates[group.x])}\n' : '',
+                    TS.caption.copyWith(color: T.label2),
+                    children: [
+                      TextSpan(
+                        text: '${_typeName(t)}  ${_chartSym()}${_formatYAxisValue(rod.toY, 1)}',
+                        style: TS.money(TS.subheadStrong).copyWith(color: _getColorForType(t), fontSize: 14),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            barGroups: [
+              for (var i = 0; i < count; i++)
+                BarChartGroupData(
+                  x: i,
+                  barsSpace: 3,
+                  barRods: [
+                    for (final t in types)
+                      () {
+                        final c = _getColorForType(t);
+                        final dim = _touchedBar >= 0 && _touchedBar != i;
+                        final v = _displayValuesByType[t]![i].abs();
+                        return BarChartRodData(
+                          toY: v,
+                          width: rodW,
+                          borderRadius: BorderRadius.vertical(top: Radius.circular(rodW < 6 ? rodW / 2 : 6)),
+                          gradient: LinearGradient(
+                            begin: Alignment.bottomCenter,
+                            end: Alignment.topCenter,
+                            colors: [c.withValues(alpha: dim ? 0.18 : 0.55), c.withValues(alpha: dim ? 0.35 : 1)],
+                          ),
+                          backDrawRodData: BackgroundBarChartRodData(
+                            show: showTrack,
+                            toY: maxY,
+                            color: T.fill.withValues(alpha: 0.35),
+                          ),
+                        );
+                      }(),
+                  ],
+                ),
+            ],
+          ),
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    });
+  }
+
   Widget _lineChart(double yAxisMaxValue) {
     final allDates = _displayDatesByType.values.expand((dates) => dates).toList();
     final axisStyle = TS.money(TS.caption2).copyWith(fontWeight: FontWeight.w400);
@@ -1422,7 +1598,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                             maxIncluded: _selectedPeriod != '5Y',
                             showTitles: true,
                             reservedSize: 22,
-                            interval: _getIntervalForPeriod(_selectedPeriod),
+                            interval: _labelStep(allDates.isEmpty ? 1 : _displayDatesByType.values.first.length, chartWidth - 59)
+                                .toDouble(),
                             getTitlesWidget: (value, meta) {
                               final index = value.toInt();
                               if (index >= 0 && index < allDates.length) {
@@ -1581,7 +1758,13 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       return Center(child: Text('No transactions in this period', style: TS.subhead.copyWith(color: T.label2)));
     }
     final headers = _getOrderedColumns(csvRows.first).where((header) => header != 'rawDate').toList();
-    double widthOf(String h) => ['timestamp', 'type', 'value'].contains(h.toLowerCase()) ? 120 : 170;
+    return LayoutBuilder(builder: (context, box) => _listTable(csvRows, headers, box.maxWidth));
+  }
+
+  Widget _listTable(List<Map<String, dynamic>> csvRows, List<String> headers, double maxWidth) {
+    // Time, Type and Value always fit the screen; extra columns (Merchant…) scroll in from the right.
+    final core = ((maxWidth - 16) / 3).floorToDouble().clamp(90.0, 140.0);
+    double widthOf(String h) => ['timestamp', 'type', 'value'].contains(h.toLowerCase()) ? core : 170;
     final headStyle = TS.caption2.copyWith(fontWeight: FontWeight.w600, letterSpacing: 0.4);
     final cellStyle = TS.money(TS.subhead);
     final rows = csvRows.where((row) => _selectedTypes.contains(row['Type'])).toList();
@@ -1601,7 +1784,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                     .map((header) => Container(
                           width: widthOf(header),
                           padding: const EdgeInsets.symmetric(horizontal: 8.0),
-                          child: Text(header.toUpperCase(), style: headStyle, textAlign: TextAlign.center),
+                          child: Text((header == 'Timestamp' ? 'Time' : header).toUpperCase(), style: headStyle, textAlign: TextAlign.center),
                         ))
                     .toList(),
               ),
@@ -2253,7 +2436,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                   child: KeyedSubtree(
                     key: ValueKey(_selectedChartView),
                     child: _selectedChartView == 'Line' || (_selectedChartView == 'Pie' && _selectedSummaryMode == "Stock")
-                        ? Padding(padding: const EdgeInsets.only(top: 22, right: 4), child: _lineChart(yAxisMaxValue))
+                        ? Padding(
+                            padding: const EdgeInsets.only(top: 22, right: 4),
+                            child: _selectedSummaryMode == "Stock" ? _lineChart(yAxisMaxValue) : _barChart())
                         : _selectedChartView == 'Pie'
                             ? _pieView()
                             : _listView(),
@@ -2272,7 +2457,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                       child: Segmented<String>(
                         value: _selectedSummaryMode == "Stock" && _selectedChartView == 'Pie' ? 'Line' : _selectedChartView,
                         children: {
-                          'Line': const Icon(CupertinoIcons.graph_square, size: 18),
+                          'Line': Icon(_selectedSummaryMode == "Stock" ? CupertinoIcons.graph_square : CupertinoIcons.chart_bar, size: 18),
                           if (_selectedSummaryMode != "Stock") 'Pie': const Icon(CupertinoIcons.chart_pie, size: 18),
                           'List': const Icon(CupertinoIcons.list_bullet, size: 18),
                         },
