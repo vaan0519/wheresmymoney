@@ -213,6 +213,164 @@ class AiTools {
   }
 
   // ---------------------------------------------------------------------------
+  // Import from file: what kind of table, which sheet, tables out of PDF text
+  // ---------------------------------------------------------------------------
+
+  /// Which sheet of a workbook holds the transactions or prices. Null if unsure.
+  static Future<String?> pickSheet(Map<String, List<List<dynamic>>> sheets) async {
+    if (sheets.length < 2) return sheets.keys.firstOrNull;
+    final desc = sheets.entries
+        .map((e) => '"${e.key}" (${e.value.length} rows): ${e.value.take(4).map((r) => r.take(8).join(' | ')).join(' / ')}')
+        .join('\n');
+    final j = _json(await _ask(
+        'Pick the sheet that holds dated money transactions or prices. Reply only {"sheet":"<name>"}.', desc));
+    final name = j is Map ? '${j['sheet']}' : '';
+    return sheets.containsKey(name) ? name : null;
+  }
+
+  /// "statement" (bank/card statement: description with debit/credit or signed amount),
+  /// "transactions" (has a type column like Credit/Debit plus one amount), or "stock" (prices).
+  static Future<String?> classifyTable(List<String> headers, List<List<dynamic>> table) async {
+    final sample = table.skip(1).take(6).map((r) => r.map((c) => '$c').join(' | ')).join('\n');
+    final j = _json(await _ask(
+        'Classify a table the user imports into a money app. Reply only {"kind":"statement"|"transactions"|"stock"}: '
+            '"statement" = bank or card statement (description plus debit/credit columns, withdrawal/deposit, or one signed amount); '
+            '"transactions" = one amount column plus a type column (Credit/Debit, income/expense or names of things); '
+            '"stock" = stock or fund prices over time (open/high/low/close, NAV).',
+        'Columns: ${headers.join(' | ')}\nFirst rows:\n$sample'));
+    final k = j is Map ? '${j['kind']}' : '';
+    return const ['statement', 'transactions', 'stock'].contains(k) ? k : null;
+  }
+
+  /// Reads transactions (or prices) out of a statement's text (PDF or pasted), in parts.
+  /// Returns a table: [Date, Description, Debit, Credit, Currency] (statements) or
+  /// [Date, Close] (prices); null when nothing was found.
+  static Future<({String kind, List<List<dynamic>> table})?> tableFromText(
+    String text, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    await ai.load();
+    if (!ai.isReady) return null;
+    final size = ai.usesCloud ? 12000 : 3000;
+    final parts = <String>[];
+    for (var i = 0; i < text.length; i += size) {
+      // Cut at a line end so a transaction isn't split between parts.
+      var end = i + size >= text.length ? text.length : text.lastIndexOf('\n', i + size);
+      if (end <= i) end = (i + size).clamp(0, text.length);
+      parts.add(text.substring(i, end));
+      i = end - size; // the loop adds size
+    }
+    const system = 'You extract money transactions from bank, card or broker statement text (any country or language). '
+        'Text from PDFs may have columns run together; use the dates, amounts and running balance to tell debits from credits. '
+        'Reply only JSON: {"kind":"statement","rows":[["yyyy-MM-dd HH:mm","description","debit","credit","currency code"],...]} '
+        'with debit or credit empty, plain numbers (no thousands separators), and the ISO currency code (EUR, INR, USD...). '
+        'For price lists (stock, fund NAV) use {"kind":"stock","rows":[["yyyy-MM-dd","closing price"],...]}. '
+        'Skip opening/closing balances, totals, headers and page footers. If there are no transactions: {"kind":"none","rows":[]}.';
+    var kind = 'none';
+    final rows = <List<dynamic>>[];
+    for (var p = 0; p < parts.length; p++) {
+      try {
+        final j = _json(await _ask(system, parts[p]));
+        if (j is Map && j['rows'] is List) {
+          final k = '${j['kind']}';
+          if (k == 'statement' || k == 'stock') kind = k;
+          for (final r in j['rows'] as List) {
+            if (r is List && r.length >= 2) rows.add(r.map((c) => '${c ?? ''}'.trim()).toList());
+          }
+        }
+      } catch (_) {
+        if (p == 0 && rows.isEmpty) rethrow;
+      }
+      onProgress?.call(p + 1, parts.length);
+    }
+    if (rows.isEmpty || kind == 'none') return null;
+    final header = kind == 'stock'
+        ? <dynamic>['Date', 'Close']
+        : <dynamic>['Date', 'Description', 'Debit', 'Credit', 'Currency'];
+    return (
+      kind: kind,
+      table: [
+        header,
+        for (final r in rows) [for (var c = 0; c < header.length; c++) c < r.length ? r[c] : ''],
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Chat that runs the app: turn a request into steps the user confirms
+  // ---------------------------------------------------------------------------
+
+  static final _cmdRe = RegExp(
+      r'\b(add|log|record|track|enter|spent|paid|bought|received|remove|delete|drop|erase|edit|change|update|fix|rename|'
+      r'set|put|move|mark|classify|categori[sz]e|categor(y|ies)|create|make|build|start|new|import|load|read|open|show me the|'
+      r'switch|save|export|share|chart|plot|graph|turn)\b',
+      caseSensitive: false);
+
+  /// True when a message probably asks the app to do something (not just a question).
+  static bool looksLikeCommand(String text) {
+    final t = text.trim();
+    if (RegExp(r'https?://', caseSensitive: false).hasMatch(t)) return true;
+    final first = t.split(RegExp(r'\s+')).take(3).join(' ');
+    if (RegExp(r'^(how|what|which|when|where|who|why|is|are|do|does|did|can i|should|compare|list|show)\b', caseSensitive: false)
+            .hasMatch(t) &&
+        !RegExp(r'^(can you|could you|please)\b', caseSensitive: false).hasMatch(t)) {
+      return false;
+    }
+    return _cmdRe.hasMatch(first) || _cmdRe.hasMatch(t) && !t.endsWith('?');
+  }
+
+  /// The steps the app can take for the user, with their fields.
+  static const actionsHelp = '''
+Steps you can use (field values in <>):
+{"do":"create_chart","name":"<new chart name>","mode":"Transaction"|"Stock","rows":[ROW,...]}  makes and opens a new saved chart
+{"do":"add_transactions","rows":[ROW,...]}  adds to the open chart
+{"do":"remove_transactions","match":MATCH}  removes the open chart's transactions that match
+{"do":"edit_transactions","match":MATCH,"set":{"date":"yyyy-MM-dd HH:mm","type":"Debit|Credit","amount":<n>,"merchant":"..."}}  (only the fields to change)
+{"do":"set_category","merchant":"<merchant as in the data>","category":"<category>"}  all its transactions
+{"do":"add_category","name":"<new category>"}   {"do":"remove_category","name":"<custom category>"}
+{"do":"auto_categorize"}  AI sorts merchants without a category (and re-reads SMS merchants)
+{"do":"import_file"}  user picks a file (statement CSV/Excel/PDF, stock prices); AI maps its columns
+{"do":"import_attachment"}  imports the file attached to this message the same way (best for tables and PDF statements)
+{"do":"import_sms"}  reads bank SMS
+{"do":"open_chart","name":"<saved chart>"}   {"do":"delete_chart","name":"<saved chart>"}
+{"do":"save_chart","name":"<name>"}  saves the open chart   {"do":"export"}  shares the open chart as CSV
+{"do":"set_chart_mode","mode":"Transaction"|"Stock"}   {"do":"set_currency","code":"<ISO code>"}  the app currency
+ROW = {"date":"yyyy-MM-dd HH:mm","type":"Debit" (money out)|"Credit" (money in)|"<name of the series, e.g. a stock>","amount":<positive number>,"merchant":"<who/what>","category":"<category or empty>","currency":"<ISO code or empty>"}
+MATCH = {"merchant":"<text in the merchant>","date":"yyyy-MM-dd" or "yyyy-MM","amount":<n>,"type":"Debit|Credit"} (only fields the user named)''';
+
+  /// Plans what to do for a request: {"reply": "<short text>", "steps": [ {...}, ... ]}.
+  /// No steps means it is a question (the caller answers it from the data).
+  static Future<({String reply, List<Map<String, dynamic>> steps})> plan(
+    String request, {
+    required String appState,
+    required List<String> categories,
+    String? attachment,
+    List<({bool user, String text})> history = const [],
+  }) async {
+    final now = DateTime.now();
+    final system = 'You run the money app "Where\'s My Money" for the user. Turn their request into steps the app performs. '
+        'Today is ${DateFormat('EEEE yyyy-MM-dd HH:mm').format(now)}.\n$actionsHelp\n'
+        'Categories: ${categories.join(' | ')}\n'
+        'Rules: use only the steps above; take values from the request, the attached data and APP STATE; '
+        'never invent transactions; for data in the message, a link or an attachment, put every row in the steps '
+        '(or use import_attachment for a table/statement file); if the user only asks a question about their money, '
+        'reply {"reply":"","steps":[]}; if something is unclear, ask in "reply" with no steps.\n'
+        'Reply only JSON: {"reply":"<one short sentence saying what you will do>","steps":[...]}.\n\nAPP STATE:\n$appState';
+    final turns = <AiTurn>[
+      for (final h in history) AiTurn(h.user, h.text),
+      AiTurn(true, attachment == null ? request : '$request\n\nATTACHED:\n$attachment'),
+    ];
+    final out = await ai.complete(system: system, turns: turns);
+    final j = _json(out);
+    if (j is! Map) return (reply: '', steps: <Map<String, dynamic>>[]);
+    final steps = <Map<String, dynamic>>[
+      for (final s in (j['steps'] is List ? j['steps'] as List : const []))
+        if (s is Map && s['do'] is String) Map<String, dynamic>.from(s),
+    ];
+    return (reply: '${j['reply'] ?? ''}'.trim(), steps: steps);
+  }
+
+  // ---------------------------------------------------------------------------
   // Changes from chat ("add 12.50 lunch at Rewe yesterday", "put Netflix under Leisure")
   // ---------------------------------------------------------------------------
 

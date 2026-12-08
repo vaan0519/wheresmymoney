@@ -1350,7 +1350,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         const SheetAction('Add Transaction', 'Add / Remove Transactions', icon: CupertinoIcons.plus_circle),
         const SheetAction('Add Category', 'Add / Remove Categories', icon: CupertinoIcons.tag),
         if (ai != null) SheetAction('Auto Categorize', ai.value, icon: CupertinoIcons.sparkles),
-        const SheetAction('See Recurring Transactions', 'See Recurring Transactions', icon: CupertinoIcons.repeat),
+        const SheetAction('Recurring', 'See Recurring Transactions', icon: CupertinoIcons.repeat),
         SheetAction('Set Chart Mode', modeValue, icon: CupertinoIcons.arrow_right_arrow_left_square),
         if (save != null) SheetAction('Save', save.value, icon: CupertinoIcons.tray_arrow_down),
         if (export != null) SheetAction('Export', export.value, icon: CupertinoIcons.square_arrow_up),

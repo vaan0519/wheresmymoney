@@ -6,19 +6,17 @@ import '../theme.dart';
 import '../ui/ios.dart';
 import 'howto_screen.dart';
 
-/// The side menu (as in the original app): import (SMS, statement, any CSV,
-/// stock prices), create, saved charts, Ask AI, Settings and How To.
+/// The side menu (as in the original app): import (file, SMS, tell AI), create,
+/// saved charts, Settings and How To.
 class HomeDrawer extends StatelessWidget {
   final List<String> savedCharts;
   final String? openChart;
   final VoidCallback onImportSms;
-  final VoidCallback onImportStatement;
-  final VoidCallback onImportCsv;
-  final VoidCallback onImportStock;
+  final VoidCallback onImportFile;
+  final VoidCallback onTellAi;
   final VoidCallback onCreate;
   final ValueChanged<String> onOpenSaved;
   final ValueChanged<String> onSavedMenu;
-  final VoidCallback onAsk;
   final VoidCallback onSettings;
 
   const HomeDrawer({
@@ -26,52 +24,45 @@ class HomeDrawer extends StatelessWidget {
     required this.savedCharts,
     required this.openChart,
     required this.onImportSms,
-    required this.onImportStatement,
-    required this.onImportCsv,
-    required this.onImportStock,
+    required this.onImportFile,
+    required this.onTellAi,
     required this.onCreate,
     required this.onOpenSaved,
     required this.onSavedMenu,
-    required this.onAsk,
     required this.onSettings,
   });
 
   @override
   Widget build(BuildContext context) {
+    final file = Tile(
+      icon: CupertinoIcons.doc_text_fill,
+      iconColor: T.tint,
+      title: 'Import from File',
+      subtitle: 'Bank statement (PDF, CSV, Excel), stock prices or any sheet: AI reads it',
+      subtitleLines: 2,
+      chevron: true,
+      onTap: onImportFile,
+    );
     final sms = Tile(
       icon: CupertinoIcons.chat_bubble_text_fill,
       iconColor: T.green,
-      title: 'Bank SMS',
-      subtitle: 'Finds your accounts and cards in bank SMS, in any currency',
+      title: 'Import from SMS',
+      subtitle: 'Your accounts and cards from bank SMS, in any currency',
+      subtitleLines: 2,
       chevron: true,
       onTap: onImportSms,
     );
-    final statement = Tile(
-      icon: CupertinoIcons.building_2_fill,
-      iconColor: T.tint,
-      title: 'Bank Statement File',
-      subtitle: 'CSV or Excel from your bank or card',
-      chevron: true,
-      onTap: onImportStatement,
-    );
-    final csv = Tile(
-      icon: CupertinoIcons.table_fill,
-      iconColor: T.orange,
-      title: 'Any CSV File',
-      subtitle: 'Your own sheet, or a chart a friend exported',
-      chevron: true,
-      onTap: onImportCsv,
-    );
-    final stock = Tile(
-      icon: CupertinoIcons.graph_square_fill,
+    final tell = Tile(
+      icon: CupertinoIcons.wand_stars,
       iconColor: T.purple,
-      title: 'Stock Price CSV File',
-      subtitle: 'Closing prices, e.g. from BSE',
+      title: 'Tell AI What to Do',
+      subtitle: 'Paste text, attach a file or a link; AI makes the chart or changes it',
+      subtitleLines: 2,
       chevron: true,
-      onTap: onImportStock,
+      onTap: onTellAi,
     );
 
-    final imports = [sms, statement, csv, stock];
+    final imports = [file, sms, tell];
 
     final width = MediaQuery.of(context).size.width;
     return Drawer(
@@ -130,7 +121,7 @@ class HomeDrawer extends StatelessWidget {
             header: 'Saved charts',
             dividerIndent: 60,
             footer: savedCharts.isEmpty
-                ? 'Save the open chart with the ⤓ button at the top.'
+                ? 'Save the open chart from its ⋯ menu → Save.'
                 : 'Tap to open. Touch and hold (or ⋯) to export as CSV or delete.',
             children: savedCharts.isEmpty
                 ? [const Tile(title: 'No saved charts yet', subtitle: 'Saved charts appear here.')]
@@ -159,14 +150,6 @@ class HomeDrawer extends StatelessWidget {
             header: 'More',
             dividerIndent: 60,
             children: [
-              Tile(
-                icon: CupertinoIcons.sparkles,
-                iconColor: T.purple,
-                title: 'Ask AI',
-                subtitle: 'Questions about this chart',
-                chevron: true,
-                onTap: onAsk,
-              ),
               Tile(
                 icon: CupertinoIcons.gear_alt_fill,
                 iconColor: T.gray,

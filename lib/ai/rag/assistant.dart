@@ -1,11 +1,14 @@
 import 'package:flutter/foundation.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:http/http.dart' as http;
 
 import 'package:intl/intl.dart';
 
 import '../../currency_helper.dart';
 import '../../data/categories.dart';
 import '../../data/stores.dart';
+import '../../import/file_reader.dart';
+import '../app_control.dart';
 import '../../ui/ios.dart' show Money;
 import '../ai_tools.dart';
 import '../ai_service.dart';
@@ -27,6 +30,9 @@ class ChatMessage {
   /// A change the AI proposes (add a transaction, set a category) and its state.
   Map<String, dynamic>? action;
   String? actionState; // pending | applied | cancelled
+
+  /// A file sent with the message (kept while the app runs, for "import the attached file").
+  ImportedFile? attachment;
 
   ChatMessage(this.user, this.text,
       {DateTime? at, this.scope, this.matched, this.model, this.error = false, List<Txn>? sources, this.action, this.actionState})
@@ -115,12 +121,38 @@ FACTS:
 $facts''';
   }
 
-  Future<void> ask(String question, Ledger ledger) async {
+  /// Text of the web pages linked in [text] (tags removed), or null.
+  static Future<String?> _readLinks(String text) async {
+    final urls = RegExp(r'https?://[^\s<>"]+').allMatches(text).map((m) => m.group(0)!).take(3).toList();
+    if (urls.isEmpty) return null;
+    final b = StringBuffer();
+    for (final u in urls) {
+      try {
+        final r = await http.get(Uri.parse(u)).timeout(const Duration(seconds: 15));
+        var body = r.body;
+        body = body
+            .replaceAll(RegExp(r'<(script|style)[^>]*>[\s\S]*?</\1>', caseSensitive: false), ' ')
+            .replaceAll(RegExp(r'<(br|/p|/tr|/li|/h\d|/div)[^>]*>', caseSensitive: false), '\n')
+            .replaceAll(RegExp(r'</t[dh]>', caseSensitive: false), ' | ')
+            .replaceAll(RegExp(r'<[^>]+>'), ' ')
+            .replaceAll('&nbsp;', ' ')
+            .replaceAll('&amp;', '&')
+            .replaceAll(RegExp(r'[ \t]+'), ' ')
+            .replaceAll(RegExp(r'\n\s*\n+'), '\n');
+        b.writeln('--- $u ---\n${body.length > 15000 ? body.substring(0, 15000) : body}');
+      } catch (e) {
+        b.writeln('--- $u --- (could not open: $e)');
+      }
+    }
+    return b.toString();
+  }
+
+  Future<void> ask(String question, Ledger ledger, {AppControl? control, ImportedFile? attachment}) async {
     final text = question.trim();
-    if (text.isEmpty || busy) return;
+    if ((text.isEmpty && attachment == null) || busy) return;
     busy = true;
     final history = messages.where((m) => !m.error).toList();
-    messages.add(ChatMessage(true, text));
+    messages.add(ChatMessage(true, attachment == null ? text : '📎 ${attachment.name}${text.isEmpty ? '' : '\n$text'}'));
     final answer = ChatMessage(false, '', model: ai.activeLabel);
     messages.add(answer);
     notifyListeners();
@@ -130,26 +162,39 @@ $facts''';
       if (!ai.isReady) {
         throw Exception('Ask AI isn\'t set up yet. Add a free API key or download an on-device model in Settings → Ask AI.');
       }
-      // A change ("add 12.50 lunch at Rewe", "put Netflix under Leisure")? Propose it for confirmation.
-      if (AiTools.looksLikeChange(text)) {
-        final counts = <String, int>{};
-        for (final t in ledger.txns) {
-          if (t.merchant.isNotEmpty) counts[t.merchant] = (counts[t.merchant] ?? 0) + 1;
-        }
-        final merchants = counts.keys.toList()..sort((a, b) => counts[b]!.compareTo(counts[a]!));
-        final change = await AiTools.parseChange(
-          text,
-          merchants: merchants,
+      // Something to do in the app ("add 12.50 lunch at Rewe", "import my statement", a file or a link
+      // to turn into a chart)? Plan the steps; the user confirms them with Apply.
+      final links = await _readLinks(text);
+      if (control != null && (attachment != null || links != null || AiTools.looksLikeCommand(text))) {
+        answer.text = attachment != null ? 'Reading ${attachment.name}…' : (links != null ? 'Reading the link…' : '');
+        notifyListeners();
+        final data = [
+          if (attachment != null) 'File "${attachment.name}":\n${attachment.asText(maxChars: ai.usesCloud ? 24000 : 4000)}',
+          if (links != null) links,
+        ].join('\n\n');
+        final p = await AiTools.plan(
+          text.isEmpty ? 'Make a chart from this.' : text,
+          appState: control.stateText(),
           categories: [...allCategories.where((c) => c != 'N/A'), ...CustomCategoryStorage.load()],
-          currency: appCurrencyCode(),
+          attachment: data.isEmpty ? null : data,
+          history: [
+            for (final m in history.skip(history.length > 4 ? history.length - 4 : 0))
+              (user: m.user, text: m.text.length > 600 ? m.text.substring(0, 600) : m.text),
+          ],
         );
-        if (change != null) {
+        if (p.steps.isNotEmpty) {
           answer
-            ..action = change
+            ..action = {'action': 'plan', 'steps': p.steps}
             ..actionState = 'pending'
-            ..text = describeChange(change);
+            ..attachment = attachment
+            ..text = p.reply.isEmpty ? 'Here\'s what I\'ll do:' : p.reply;
           return;
         }
+        if (p.reply.isNotEmpty) {
+          answer.text = p.reply; // a question back, or why it can't be done
+          return;
+        }
+        answer.text = '';
       }
 
       final q = QueryParser.parse(text);

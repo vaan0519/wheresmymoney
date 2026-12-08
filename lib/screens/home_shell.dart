@@ -11,6 +11,9 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../ai/ai_service.dart';
 import '../ai/ai_tools.dart';
+import '../ai/app_control.dart';
+import '../data/stores.dart';
+import '../import/file_reader.dart';
 import '../ai/rag/ledger.dart';
 import '../currency_helper.dart';
 import '../globals.dart';
@@ -36,7 +39,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> implements AppControl {
   // Staging data fetched from sms, saved chart etc. This is converted to chartDates/Values/Types etc used in building chart.
   String csvData = "No data imported.";
 
@@ -730,28 +733,44 @@ class _HomeScreenState extends State<HomeScreen> {
     await _withBusy(() async {
       final processedTable = await _readTable(minColumns: 3);
       if (processedTable == null || !mounted) return;
+      await _importStatementTable(processedTable);
+    }, label: 'Importing…');
+  }
+
+  /// Statement table → mapper (AI fills in the columns) → chart. True when imported.
+  Future<bool> _importStatementTable(List<List<dynamic>> processedTable) async {
+    {
       List<String> headers = processedTable.first.map((e) => e.toString()).toList();
       final importedCSV = await Navigator.push(
         context,
         MaterialPageRoute(builder: (context) => CSVStatementFileMapperScreen(headers: headers, csvTable: processedTable)),
       );
       if (importedCSV != null && importedCSV is String) {
+        setState(() => selectedSummaryMode = "Transaction");
         csvData = await _toAppCurrency(importedCSV);
         importSource = "statement";
         storage.write('last_import_method', 'statement');
         _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: true);
         _rememberCsv();
         _showChart();
+        return true;
       }
-    }, label: 'Importing…');
+      return false;
+    }
   }
 
   Future<void> _handleImportStockPriceCsvFile() async {
     setState(() => selectedSummaryMode = "Stock");
     await _withBusy(() async {
-      var processedTable = await _readTable(minColumns: 2);
-      if (processedTable == null || !mounted) return;
-      processedTable = await _splitCustomRows(processedTable);
+      final t = await _readTable(minColumns: 2);
+      if (t == null || !mounted) return;
+      await _importStockTable(t);
+    }, label: 'Importing…');
+  }
+
+  Future<bool> _importStockTable(List<List<dynamic>> table0) async {
+    {
+      var processedTable = await _splitCustomRows(table0);
       if (!mounted) return;
       List<String> headers = processedTable.first.map((e) => e.toString()).toList();
       final table = processedTable;
@@ -760,22 +779,31 @@ class _HomeScreenState extends State<HomeScreen> {
         MaterialPageRoute(builder: (context) => CSVStockPriceFileMapperScreen(headers: headers, csvTable: table)),
       );
       if (importedCSV != null && importedCSV is String) {
+        setState(() => selectedSummaryMode = "Stock");
         csvData = importedCSV;
         importSource = "stockprice";
         storage.write('last_import_method', 'stockprice');
         _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: false);
         _rememberCsv();
         _showChart();
+        return true;
       }
-    }, label: 'Importing…');
+      return false;
+    }
   }
 
   Future<void> _handleImportTransactionCsvFile() async {
     setState(() => selectedSummaryMode = "Transaction");
     await _withBusy(() async {
-      var processedTable = await _readTable(minColumns: 3);
-      if (processedTable == null || !mounted) return;
-      processedTable = await _splitCustomRows(processedTable);
+      final t = await _readTable(minColumns: 3);
+      if (t == null || !mounted) return;
+      await _importTransactionTable(t);
+    }, label: 'Importing…');
+  }
+
+  Future<bool> _importTransactionTable(List<List<dynamic>> table0) async {
+    {
+      var processedTable = await _splitCustomRows(table0);
       if (!mounted) return;
       List<String> headers = processedTable.first.map((e) => e.toString()).toList();
       final table = processedTable;
@@ -784,14 +812,125 @@ class _HomeScreenState extends State<HomeScreen> {
         MaterialPageRoute(builder: (context) => CSVTransactionFileMapperScreen(headers: headers, csvTable: table)),
       );
       if (importedCSV != null && importedCSV is String) {
+        setState(() => selectedSummaryMode = "Transaction");
         csvData = await _toAppCurrency(importedCSV);
         importSource = "transaction";
         storage.write('last_import_method', 'transaction');
         _parseCsvDataForChartBuild(performDatetimeAscendingOrderCheck: true);
         _rememberCsv();
         _showChart();
+        return true;
       }
-    }, label: 'Importing…');
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Import from File: any CSV/Excel/PDF; AI picks the table, its kind and columns
+  // ---------------------------------------------------------------------------
+
+  static String _guessKind(List<String> headers) {
+    final h = headers.map((e) => e.toLowerCase()).toList();
+    bool has(List<String> words) => h.any((c) => words.any(c.contains));
+    if (has(['close', 'open', 'high', 'low', 'nav', 'price'])) return 'stock';
+    if (h.contains('type') || has(['transaction type', 'cr/dr', 'dr/cr'])) return 'transactions';
+    return 'statement';
+  }
+
+  /// Picks (or takes) a file, finds its transactions with AI when set up (which
+  /// sheet, which header, statement/transactions/stock, PDF text → table) and
+  /// opens the matching import screen with the columns filled in.
+  /// Returns a line for the chat.
+  Future<String> _handleImportFile({ImportedFile? file}) async {
+    var result = '';
+    await _withBusy(() async {
+      ImportedFile? f;
+      try {
+        f = file ?? await pickImportFile();
+      } catch (e) {
+        result = "Couldn't read that file: $e";
+        _snack(result);
+        return;
+      }
+      if (f == null || !mounted) return;
+      await ai.load();
+      final useAi = AiTools.available;
+      List<List<dynamic>>? table;
+      String? kind;
+
+      Future<bool> fromText(String text) async {
+        if (!useAi) {
+          result = 'Reading ${f!.ext.toUpperCase()} files needs Ask AI. Set it up in Settings → Ask AI, or import a CSV/Excel export.';
+          return false;
+        }
+        setState(() => _busyLabel = '✨ AI is reading ${f!.name}…');
+        final t = await AiTools.tableFromText(text, onProgress: (d, n) {
+          if (mounted && n > 1) setState(() => _busyLabel = '✨ AI is reading ${f!.name}… $d/$n');
+        });
+        if (t == null) {
+          result = 'AI found no transactions in ${f!.name}.';
+          return false;
+        }
+        kind = t.kind == 'stock' ? 'stock' : 'statement';
+        table = kind == 'stock' ? t.table : await processImportedTable(context, t.table);
+        return table != null;
+      }
+
+      if (!f.isTable) {
+        final text = f.text ?? '';
+        if (text.trim().length < 20) {
+          result = "${f.name} has no text to read (a scanned PDF?). Try your bank's CSV or Excel export.";
+        } else {
+          await fromText(text);
+        }
+      } else {
+        var sheet = f.mainTable!.key;
+        if (f.tables.length > 1 && useAi) {
+          setState(() => _busyLabel = '✨ AI is finding the right sheet…');
+          try {
+            sheet = await AiTools.pickSheet(f.tables) ?? sheet;
+          } catch (_) {}
+        }
+        final raw = f.tables[sheet]!;
+        if (raw.isEmpty || raw.first.isEmpty) {
+          result = '${f.name} is empty.';
+        } else {
+          if (!mounted) return;
+          table = await processImportedTable(context, raw);
+          if (table == null || table!.first.length < 2) {
+            // No header the rules recognise: let AI read the rows as text instead.
+            table = null;
+            await fromText(f.asText(maxChars: 400000));
+          } else {
+            final headers = table!.first.map((e) => '$e').toList();
+            final lower = headers.map((e) => e.toLowerCase()).toList();
+            if (lower.contains('datetime') && lower.contains('type') && lower.contains('amount')) {
+              kind = 'transactions'; // a chart exported by this app
+            } else {
+              if (useAi) {
+                setState(() => _busyLabel = '✨ AI is looking at the columns…');
+                try {
+                  kind = await AiTools.classifyTable(headers, table!);
+                } catch (_) {}
+              }
+              kind ??= _guessKind(headers);
+            }
+          }
+        }
+      }
+      if (table == null || kind == null || !mounted) {
+        if (result.isNotEmpty) _snack(result);
+        return;
+      }
+      setState(() => _busyLabel = 'Importing…');
+      final done = switch (kind) {
+        'stock' => await _importStockTable(table!),
+        'transactions' => await _importTransactionTable(table!),
+        _ => await _importStatementTable(table!),
+      };
+      result = done ? 'Imported ${f.name} into "$appBarTitle".' : 'Import of ${f.name} was cancelled.';
+    }, label: 'Reading file…');
+    return result;
   }
 
   Future<void> _handleCreateChart() async {
@@ -1044,12 +1183,397 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _openAsk() {
+  // ---------------------------------------------------------------------------
+  // AppControl: what the Ask AI chat sees and does
+  // ---------------------------------------------------------------------------
+
+  @override
+  Ledger get ledger => _ledger;
+
+  List<String> get _categories => [...allCategories.where((c) => c != 'N/A'), ...CustomCategoryStorage.load()];
+
+  @override
+  String stateText() {
+    final b = StringBuffer();
+    final hasData = csvData.isNotEmpty && csvData != "No data imported.";
+    b.writeln('Open chart: "$appBarTitle" (source: ${importSource.isEmpty ? 'none' : importSource}, mode: $selectedSummaryMode)');
+    b.writeln('App currency: ${appCurrencyCode()}');
+    final t = _ledger.txns;
+    if (t.isNotEmpty) {
+      final df = DateFormat('yyyy-MM-dd HH:mm');
+      final types = <String, int>{};
+      for (final x in t) {
+        types[x.type] = (types[x.type] ?? 0) + 1;
+      }
+      b.writeln('${t.length} transactions from ${df.format(t.first.date)} to ${df.format(t.last.date)}; types: '
+          '${types.entries.map((e) => '${e.key} (${e.value})').join(', ')}');
+      final counts = <String, int>{};
+      for (final x in t) {
+        if (x.merchant.isNotEmpty) counts[x.merchant] = (counts[x.merchant] ?? 0) + 1;
+      }
+      final top = counts.keys.toList()..sort((a, c) => counts[c]!.compareTo(counts[a]!));
+      b.writeln('Merchants (most used first): ${top.take(80).join(' | ')}');
+      b.writeln('Latest transactions (date | type | amount | merchant | category):');
+      for (final x in t.skip(t.length > 40 ? t.length - 40 : 0)) {
+        b.writeln('${df.format(x.date)} | ${x.type} | ${x.amount.toStringAsFixed(2)} | ${x.merchant} | ${x.category}${x.custom ? ' | added' : ''}');
+      }
+    } else {
+      b.writeln(hasData ? 'The chart has data but no transactions in it yet.' : 'No chart is open (nothing imported).');
+    }
+    b.writeln('Saved charts: ${savedCsvs.isEmpty ? 'none' : savedCsvs.keys.join(' | ')}');
+    final custom = CustomCategoryStorage.load();
+    b.writeln('Custom categories: ${custom.isEmpty ? 'none' : custom.join(' | ')}');
+    return b.toString();
+  }
+
+  static double? _num(Object? v) => v is num ? v.toDouble() : double.tryParse('$v'.replaceAll(',', ''));
+
+  static DateTime? _date(Object? v) {
+    final s = '${v ?? ''}'.trim();
+    if (s.isEmpty) return null;
+    return DateTime.tryParse(s.replaceFirst(' ', 'T')) ?? parseCustomDate(s);
+  }
+
+  /// Rows from the AI → maps ready for the chart (amounts in the app currency).
+  Future<List<Map<String, String>>> _rowsFrom(Object? rows) async {
+    final app = appCurrencyCode();
+    final out = <Map<String, String>>[];
+    for (final r in (rows is List ? rows : const [])) {
+      if (r is! Map) continue;
+      final amount = _num(r['amount']);
+      final d = _date(r['date']);
+      if (amount == null || d == null) continue;
+      var type = '${r['type'] ?? 'Debit'}'.trim();
+      if (type.toLowerCase().startsWith('debit') || type.toLowerCase() == 'out') type = 'Debit';
+      if (type.toLowerCase().startsWith('credit') || type.toLowerCase() == 'in') type = 'Credit';
+      final cur = '${r['currency'] ?? ''}'.trim().toUpperCase();
+      out.add({
+        'datetime': d.toString(),
+        'type': type.isEmpty ? 'Debit' : type,
+        'amount': amount.abs().toStringAsFixed(2),
+        'Merchant': '${r['merchant'] ?? ''}'.trim(),
+        'Currency': currencyByCode(cur) != null ? cur : app,
+        '_category': '${r['category'] ?? ''}'.trim(),
+      });
+    }
+    if (out.any((m) => m['Currency'] != app)) {
+      await Converter.convertRows(out, to: app, keepSource: true);
+    }
+    return out;
+  }
+
+  /// Merchants with a category the AI gave (kept unless the user set one already).
+  Future<void> _rememberCategories(List<Map<String, String>> rows) async {
+    final cats = {for (final c in _categories) c.toLowerCase(): c};
+    final o = CustomMerchantCategoryStorage.load();
+    var changed = false;
+    for (final r in rows) {
+      final m = r['Merchant'] ?? '';
+      final c = cats[(r['_category'] ?? '').toLowerCase()];
+      if (m.isNotEmpty && c != null && !o.containsKey(m)) {
+        o[m] = c;
+        changed = true;
+      }
+    }
+    if (changed) await CustomMerchantCategoryStorage.save(o);
+  }
+
+  /// The open chart's file as a header + rows (to edit), or null when there is none.
+  List<List<dynamic>>? _table() {
+    if (csvData.isEmpty || csvData == "No data imported.") return null;
+    final rows = const CsvToListConverter().convert(csvData);
+    return rows.isEmpty ? null : rows;
+  }
+
+  /// Writes the edited rows back (sorted by date) and keeps them for this source.
+  Future<void> _commitTable(List<List<dynamic>> rows) async {
+    final header = rows.first.map((e) => '$e').toList();
+    final di = header.indexWhere((h) => h.toLowerCase() == 'datetime');
+    final body = rows.skip(1).toList();
+    if (di >= 0) {
+      body.sort((a, c) {
+        final x = parseCustomDate('${a[di]}'), y = parseCustomDate('${c[di]}');
+        if (x == null || y == null) return 0;
+        return x.compareTo(y);
+      });
+    }
+    csvData = const ListToCsvConverter().convert([rows.first, ...body]);
+    if (importSource == "saved" && selectedSavedCsv != null) {
+      savedCsvs[selectedSavedCsv!] = csvData;
+      await storage.write('saved_csvs', savedCsvs);
+    } else if (importSource != "sms") {
+      _rememberCsv();
+    }
+    _lastSms = null; // edited by hand: don't let the SMS re-read replace it
+    _parseCsvDataForChartBuild();
+    if (mounted) setState(_chartChanged);
+  }
+
+  /// Does a row (file columns or a custom transaction) match what the user named?
+  bool _matches(Map<String, dynamic> m, {DateTime? date, String? type, double? amount, String? merchant}) {
+    final want = m;
+    if (want['date'] != null && '${want['date']}'.isNotEmpty) {
+      if (date == null || !DateFormat('yyyy-MM-dd HH:mm').format(date).startsWith('${want['date']}'.trim())) return false;
+    }
+    if (want['type'] != null && '${want['type']}'.isNotEmpty && '${want['type']}'.toLowerCase() != (type ?? '').toLowerCase()) {
+      return false;
+    }
+    final a = _num(want['amount']);
+    if (want['amount'] != null && a != null && (amount == null || (amount.abs() - a.abs()).abs() > 0.01)) return false;
+    final mt = '${want['merchant'] ?? ''}'.trim().toLowerCase();
+    if (mt.isNotEmpty && !(merchant ?? '').toLowerCase().contains(mt)) return false;
+    return true;
+  }
+
+  /// Removes or edits the open chart's transactions that match [match]. Returns how many.
+  Future<int> _changeRows(Map<String, dynamic> match, {Map<String, dynamic>? set}) async {
+    var n = 0;
+    final table = _table();
+    if (table != null && table.length > 1) {
+      final h = table.first.map((e) => '$e'.toLowerCase()).toList();
+      final di = h.indexOf('datetime'), ti = h.indexOf('type'), ai0 = h.indexOf('amount');
+      var mi = h.indexOf('merchant');
+      if (mi < 0) mi = h.indexWhere((c) => ['description', 'narration', 'details', 'payee', 'name'].any(c.contains));
+      final keep = <List<dynamic>>[table.first];
+      for (final r in table.skip(1)) {
+        String cell(int i) => i >= 0 && i < r.length ? '${r[i]}' : '';
+        final hit = _matches(match,
+            date: parseCustomDate(cell(di)), type: cell(ti), amount: _num(cell(ai0)), merchant: cell(mi));
+        if (!hit) {
+          keep.add(r);
+          continue;
+        }
+        n++;
+        if (set == null) continue; // removed
+        final row = List<dynamic>.from(r);
+        final d = _date(set['date']);
+        if (d != null && di >= 0) row[di] = d.toString();
+        if (set['type'] != null && ti >= 0) row[ti] = '${set['type']}';
+        final a = _num(set['amount']);
+        if (a != null && ai0 >= 0) row[ai0] = a.abs().toStringAsFixed(2);
+        if (set['merchant'] != null && mi >= 0) row[mi] = '${set['merchant']}';
+        keep.add(row);
+      }
+      if (n > 0) await _commitTable(keep);
+    }
+    // Transactions added in the app.
+    final custom = CustomTransactionStorage.load(appBarTitle);
+    final kept = <Map<String, dynamic>>[];
+    var c = 0;
+    for (final t in custom) {
+      final raw = t['rawDate'];
+      final d = raw is DateTime ? raw : _date(raw);
+      final hit = _matches(match, date: d, type: '${t['Type']}', amount: _num(t['Value']), merchant: '${t['Merchant'] ?? ''}');
+      if (!hit) {
+        kept.add(t);
+        continue;
+      }
+      c++;
+      if (set == null) continue;
+      final nd = _date(set['date']);
+      if (nd != null) {
+        t['rawDate'] = nd;
+        t['Timestamp'] = DateFormat('d MMM yyyy, HH:mm').format(nd);
+      }
+      if (set['type'] != null) t['Type'] = '${set['type']}';
+      final a = _num(set['amount']);
+      if (a != null) t['Value'] = a.abs();
+      if (set['merchant'] != null) t['Merchant'] = '${set['merchant']}';
+      kept.add(t);
+    }
+    if (c > 0) {
+      await CustomTransactionStorage.save(appBarTitle, kept);
+      if (mounted) setState(_chartChanged);
+    }
+    return n + c;
+  }
+
+  String? _savedName(Object? name) {
+    final n = '${name ?? ''}'.trim().toLowerCase();
+    if (n.isEmpty) return null;
+    for (final k in savedCsvs.keys) {
+      if (k.toLowerCase() == n) return k;
+    }
+    for (final k in savedCsvs.keys) {
+      if (k.toLowerCase().contains(n)) return k;
+    }
+    return null;
+  }
+
+  @override
+  Future<String> perform(Map<String, dynamic> step, {Object? attachment}) async {
+    final sms = importSource == "sms";
+    const smsNote = ' (SMS charts are read again from your messages: save the chart to keep this)';
+    switch (step['do']) {
+      case 'create_chart':
+        final name = '${step['name'] ?? ''}'.trim().isEmpty ? 'New Chart' : '${step['name']}'.trim();
+        final rows = await _rowsFrom(step['rows']);
+        if (rows.isEmpty) return 'No transactions to put in "$name".';
+        rows.sort((a, c) => a['datetime']!.compareTo(c['datetime']!));
+        final withOrig = rows.any((r) => (r['Original Amount'] ?? '').isNotEmpty);
+        final csv = const ListToCsvConverter().convert([
+          ['datetime', 'type', 'amount', 'Merchant', 'Currency', if (withOrig) 'Original Amount'],
+          for (final r in rows)
+            [r['datetime'], r['type'], r['amount'], r['Merchant'], r['Currency'], if (withOrig) r['Original Amount'] ?? ''],
+        ]);
+        await _rememberCategories(rows);
+        await CustomTransactionStorage.save(name, []);
+        setState(() {
+          savedCsvs[name] = csv;
+          selectedSavedCsv = name;
+          importSource = "saved";
+          csvData = csv;
+          selectedSummaryMode = '${step['mode']}'.toLowerCase() == 'stock' ? "Stock" : "Transaction";
+        });
+        storage.write('saved_csvs', savedCsvs);
+        storage.write('last_import_method', 'saved');
+        storage.write('selected_saved_csv', name);
+        _parseCsvDataForChartBuild();
+        _showChart();
+        return 'Created and opened "$name" with ${rows.length} transactions.';
+
+      case 'add_transactions':
+        final rows = await _rowsFrom(step['rows']);
+        if (rows.isEmpty) return 'Nothing to add.';
+        final list = CustomTransactionStorage.load(appBarTitle);
+        for (final r in rows) {
+          final d = DateTime.parse(r['datetime']!.replaceFirst(' ', 'T'));
+          list.add({
+            'Timestamp': DateFormat('d MMM yyyy, HH:mm').format(d),
+            'rawDate': d,
+            'Value': double.parse(r['amount']!),
+            'Type': r['type'],
+            if ((r['Merchant'] ?? '').isNotEmpty) 'Merchant': r['Merchant'],
+            'Source': 'custom',
+          });
+        }
+        await CustomTransactionStorage.save(appBarTitle, list);
+        await _rememberCategories(rows);
+        if (mounted) setState(_chartChanged);
+        return 'Added ${rows.length} transaction${rows.length == 1 ? '' : 's'} to "$appBarTitle".';
+
+      case 'remove_transactions':
+      case 'edit_transactions':
+        final match = step['match'] is Map ? Map<String, dynamic>.from(step['match'] as Map) : <String, dynamic>{};
+        if (match.values.every((v) => '${v ?? ''}'.trim().isEmpty)) return 'Tell me which transactions (merchant, date or amount).';
+        final edit = step['do'] == 'edit_transactions';
+        final set = step['set'] is Map ? Map<String, dynamic>.from(step['set'] as Map) : null;
+        if (edit && (set == null || set.isEmpty)) return 'Tell me what to change.';
+        final n = await _changeRows(match, set: edit ? set : null);
+        if (n == 0) return 'No transactions matched.';
+        return '${edit ? 'Changed' : 'Removed'} $n transaction${n == 1 ? '' : 's'}.${sms ? smsNote : ''}';
+
+      case 'set_category':
+        final want = '${step['merchant'] ?? ''}'.trim();
+        final cat = {for (final c in _categories) c.toLowerCase(): c}['${step['category'] ?? ''}'.trim().toLowerCase()];
+        if (want.isEmpty || cat == null) return 'I need a merchant and one of your categories.';
+        final names = _ledger.txns.map((t) => t.merchant).toSet();
+        final hits = names.contains(want)
+            ? [want]
+            : names.where((m) => m.toLowerCase().contains(want.toLowerCase())).toList();
+        final o = CustomMerchantCategoryStorage.load();
+        for (final m in (hits.isEmpty ? [want] : hits)) {
+          o[m] = cat;
+        }
+        await CustomMerchantCategoryStorage.save(o);
+        if (mounted) setState(_chartChanged);
+        return 'Put ${hits.length > 1 ? '${hits.length} merchants matching "$want"' : '"${hits.isEmpty ? want : hits.first}"'} under $cat.';
+
+      case 'add_category':
+        final name = '${step['name'] ?? ''}'.trim();
+        if (name.isEmpty) return 'Which name?';
+        final list = CustomCategoryStorage.load();
+        if (_categories.any((c) => c.toLowerCase() == name.toLowerCase())) return '"$name" already exists.';
+        await CustomCategoryStorage.save([...list, name]);
+        return 'Added the category "$name".';
+
+      case 'remove_category':
+        final name = '${step['name'] ?? ''}'.trim().toLowerCase();
+        final list = CustomCategoryStorage.load();
+        final left = list.where((c) => c.toLowerCase() != name).toList();
+        if (left.length == list.length) return 'Only your own categories can be removed.';
+        await CustomCategoryStorage.save(left);
+        if (mounted) setState(_chartChanged);
+        return 'Removed the category "${step['name']}".';
+
+      case 'auto_categorize':
+        if (sms) await _aiReadSms(manual: true);
+        await _aiCategorize(manual: true);
+        return 'Auto-categorised the merchants AI could place.';
+
+      case 'import_file':
+        final r = await _handleImportFile();
+        return r.isEmpty ? 'Opened the file import.' : r;
+
+      case 'import_attachment':
+        if (attachment is! ImportedFile) return 'Attach the file again with + and send it.';
+        final r = await _handleImportFile(file: attachment);
+        return r.isEmpty ? 'Opened the import of ${attachment.name}.' : r;
+
+      case 'import_sms':
+        await _handleImportFromSMS();
+        return importSource == "sms" ? 'Imported your bank SMS.' : 'SMS import was not finished.';
+
+      case 'open_chart':
+        final name = _savedName(step['name']);
+        if (name == null) return 'There is no saved chart called "${step['name']}".';
+        await _handleOpenSavedChart(name);
+        return 'Opened "$name".';
+
+      case 'delete_chart':
+        final name = _savedName(step['name']);
+        if (name == null) return 'There is no saved chart called "${step['name']}".';
+        await _handleDeleteSavedChart(name);
+        return savedCsvs.containsKey(name) ? 'Kept "$name".' : 'Deleted "$name".';
+
+      case 'save_chart':
+        final name = '${step['name'] ?? ''}'.trim();
+        if (name.isEmpty) return 'Which name?';
+        if (_table() == null && CustomTransactionStorage.load(appBarTitle).isEmpty) return 'Nothing to save yet.';
+        await CustomTransactionStorage.save(name, CustomTransactionStorage.load(appBarTitle));
+        setState(() {
+          savedCsvs[name] = csvData;
+          selectedSavedCsv = name;
+          importSource = "saved";
+          _chartChanged();
+        });
+        storage.write('last_import_method', 'saved');
+        storage.write('selected_saved_csv', name);
+        storage.write('saved_csvs', savedCsvs);
+        return 'Saved the chart as "$name".';
+
+      case 'export':
+        final rows = csvData == "No data imported." ? "" : csvData;
+        if (rows.isEmpty && !_hasCustom) return 'Nothing to export.';
+        await _exportChart(appBarTitle, rows);
+        return 'Opened export for "$appBarTitle".';
+
+      case 'set_chart_mode':
+        final stock = '${step['mode']}'.toLowerCase() == 'stock';
+        setState(() {
+          selectedSummaryMode = stock ? "Stock" : "Transaction";
+          _chartChanged();
+        });
+        return 'The chart is in ${stock ? 'Stock' : 'Transaction'} mode.';
+
+      case 'set_currency':
+        final code = '${step['code'] ?? ''}'.trim().toUpperCase();
+        if (currencyByCode(code) == null) return '"$code" isn\'t a currency I know.';
+        await AppCurrency.setManual(code);
+        await _currencyChanged();
+        return 'The app currency is now $code.';
+    }
+    return "I can't do \"${step['do']}\" yet.";
+  }
+
+  void _openAsk({bool focus = false}) {
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => AskTab(
           ledger: _ledger,
+          control: this,
+          focusInput: focus,
           chartName: appBarTitle,
           onDataChanged: () {
             if (mounted) setState(_chartChanged);
@@ -1108,13 +1632,11 @@ class _HomeScreenState extends State<HomeScreen> {
         savedCharts: savedCsvs.keys.toList(),
         openChart: importSource == "saved" ? selectedSavedCsv : null,
         onImportSms: _fromDrawer(_handleImportFromSMS),
-        onImportStatement: _fromDrawer(_handleImportStatementCsvFile),
-        onImportCsv: _fromDrawer(_handleImportTransactionCsvFile),
-        onImportStock: _fromDrawer(_handleImportStockPriceCsvFile),
+        onImportFile: _fromDrawer(() => _handleImportFile()),
+        onTellAi: _fromDrawer(() => _openAsk(focus: true)),
         onCreate: _fromDrawer(_handleCreateChart),
         onOpenSaved: (name) => _fromDrawer(() => _handleOpenSavedChart(name))(),
         onSavedMenu: (name) => _fromDrawer(() => _handleSavedChartMenu(name))(),
-        onAsk: _fromDrawer(_openAsk),
         onSettings: _fromDrawer(_openSettings),
       ),
       body: Stack(children: [
@@ -1127,8 +1649,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 message: 'Import your bank SMS or a statement file. Everything stays on your phone.',
                 actions: [
                   PrimaryButton('Import From SMS', icon: CupertinoIcons.chat_bubble_text_fill, onPressed: _handleImportFromSMS),
-                  PrimaryButton('Import Statement File',
-                      icon: CupertinoIcons.doc_text_fill, filled: false, onPressed: _handleImportStatementCsvFile),
+                  PrimaryButton('Import from File',
+                      icon: CupertinoIcons.doc_text_fill, filled: false, onPressed: () => _handleImportFile()),
                   PrimaryButton('More Options',
                       icon: CupertinoIcons.line_horizontal_3, filled: false, onPressed: () => _scaffoldKey.currentState?.openDrawer()),
                 ],

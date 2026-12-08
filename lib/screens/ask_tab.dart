@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../ai/ai_service.dart';
+import '../ai/app_control.dart';
+import '../import/file_reader.dart';
 import '../ai/rag/assistant.dart';
 import '../ai/rag/ledger.dart';
 import '../data/stores.dart';
@@ -17,7 +19,21 @@ class AskTab extends StatefulWidget {
   final String chartName;
   final VoidCallback onOpenCharts;
   final VoidCallback? onDataChanged;
-  const AskTab({super.key, required this.ledger, required this.chartName, required this.onOpenCharts, this.onDataChanged});
+
+  /// Lets the chat run the app (import, add/remove, categories, charts…).
+  final AppControl? control;
+
+  /// Opens with the keyboard up ("Tell AI What to Do").
+  final bool focusInput;
+  const AskTab({
+    super.key,
+    required this.ledger,
+    required this.chartName,
+    required this.onOpenCharts,
+    this.onDataChanged,
+    this.control,
+    this.focusInput = false,
+  });
 
   @override
   State<AskTab> createState() => AskTabState();
@@ -28,15 +44,31 @@ class AskTabState extends State<AskTab> {
   final _scroll = ScrollController();
   final _focus = FocusNode();
 
+  /// Things the chat can do in the app (shown so people know they exist).
+  static const _doThings = [
+    'Import my bank statement',
+    'Import my bank SMS',
+    'Add 12.50 lunch at Rewe today',
+    'Put Netflix under Leisure & Entertainment',
+    'Auto categorize my transactions',
+    'Remove the Uber rides from this month',
+    'Add a category called Pets',
+    'Create a chart of my rent: 950 on the 1st of every month this year',
+    'Save this chart as My Budget',
+  ];
+
   static const _suggestions = [
     'How much did I spend on food this month?',
     'What are my biggest expenses last month?',
     'Which subscriptions do I pay for?',
     'Where can I save money?',
-    'How much did I spend on travel this year?',
     'Compare this month with last month',
-    'Add 12.50 lunch at Rewe today',
   ];
+
+  ImportedFile? _attachment;
+  bool _reading = false;
+
+  Ledger get _ledger => widget.control?.ledger ?? widget.ledger;
 
   @override
   void initState() {
@@ -45,6 +77,11 @@ class AskTabState extends State<AskTab> {
     ai.load();
     assistant.addListener(_changed);
     ai.addListener(_changed);
+    if (widget.focusInput) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focus.requestFocus();
+      });
+    }
   }
 
   @override
@@ -77,14 +114,63 @@ class AskTabState extends State<AskTab> {
     if (assistant.busy) return;
     HapticFeedback.lightImpact();
     _input.clear();
-    await assistant.ask(q, widget.ledger);
+    final file = _attachment;
+    setState(() => _attachment = null);
+    await assistant.ask(q, _ledger, control: widget.control, attachment: file);
     HapticFeedback.selectionClick();
   }
 
-  /// Applies a change the AI proposed (after the user taps Apply).
+  /// "+" in the composer: attach a file or a link for the AI to use.
+  Future<void> _attach() async {
+    final v = await showIosActionSheet<String>(context,
+        title: 'Give AI your data',
+        message: 'AI can turn a file, a web page or pasted text into a chart, or import it into this one.',
+        actions: const [
+          SheetAction('Attach File', 'file', icon: CupertinoIcons.paperclip),
+          SheetAction('Add Link', 'link', icon: CupertinoIcons.link),
+        ]);
+    if (!mounted || v == null) return;
+    if (v == 'link') {
+      final url = await showIosPrompt(context, title: 'Add Link', placeholder: 'https://…', initial: 'https://', confirm: 'Add');
+      if (url == null || url.trim().length < 10) return;
+      _input.text = '${_input.text.trim()} ${url.trim()}'.trim();
+      setState(() {});
+      _focus.requestFocus();
+      return;
+    }
+    setState(() => _reading = true);
+    try {
+      final f = await pickImportFile();
+      if (f != null && mounted) setState(() => _attachment = f);
+    } catch (e) {
+      if (mounted) toast(context, "Couldn't read that file");
+    } finally {
+      if (mounted) setState(() => _reading = false);
+    }
+  }
+
+  /// Applies what the AI proposed (after the user taps Apply), step by step.
   Future<void> _apply(ChatMessage m) async {
     final a = m.action;
     if (a == null) return;
+    if (a['action'] == 'plan' && widget.control != null) {
+      setState(() => m.actionState = 'running');
+      final results = <String>[];
+      for (final step in (a['steps'] as List).whereType<Map>()) {
+        try {
+          results.add(await widget.control!.perform(Map<String, dynamic>.from(step), attachment: m.attachment));
+        } catch (e) {
+          results.add("Couldn't ${describeStep(Map<String, dynamic>.from(step)).toLowerCase()}: ${'$e'.replaceFirst('Exception: ', '')}");
+        }
+      }
+      m.text = '${m.text}\n\n${results.where((r) => r.isNotEmpty).map((r) => '- $r').join('\n')}';
+      m.actionState = 'applied';
+      assistant.save();
+      HapticFeedback.mediumImpact();
+      if (mounted) setState(() {});
+      widget.onDataChanged?.call();
+      return;
+    }
     if (a['action'] == 'add') {
       final d = DateTime.tryParse('${a['date']}') ?? DateTime.now();
       final list = CustomTransactionStorage.load(widget.chartName);
@@ -173,7 +259,7 @@ class AskTabState extends State<AskTab> {
     // The keyboard covers the tab bar, so no room for it is needed while typing.
     final keyboard = View.of(context).viewInsets.bottom > 0;
     final bottomPad = keyboard ? 0.0 : MediaQuery.of(context).padding.bottom;
-    final noData = widget.ledger.isEmpty;
+    final noData = _ledger.isEmpty && widget.control == null;
     return Scaffold(
       backgroundColor: T.bg,
       resizeToAvoidBottomInset: true,
@@ -253,9 +339,9 @@ class AskTabState extends State<AskTab> {
           ),
         ),
         const SizedBox(width: 8),
-        if (!widget.ledger.isEmpty)
+        if (!_ledger.isEmpty)
           Flexible(
-            child: Text('${widget.ledger.txns.length} transactions · ${widget.chartName}',
+            child: Text('${_ledger.txns.length} transactions · ${widget.chartName}',
                 maxLines: 1, overflow: TextOverflow.ellipsis, style: TS.caption),
           ),
       ]),
@@ -300,16 +386,36 @@ class AskTabState extends State<AskTab> {
           ),
         ),
         const SizedBox(height: 14),
-        Text('Ask about your money', style: TS.title2, textAlign: TextAlign.center),
+        Text(widget.control != null ? 'Tell AI what to do' : 'Ask about your money', style: TS.title2, textAlign: TextAlign.center),
         const SizedBox(height: 6),
         Text(
-          'Plain questions work. "Food" finds Zomato, Swiggy, Uber Eats and more; totals are worked out exactly from your transactions.',
+          widget.control != null
+              ? 'Ask about your money, or have AI do it: import files and SMS, add or remove transactions, '
+                  'sort categories, make charts from a file, a link or text you paste. You confirm every change.'
+              : 'Plain questions work. "Food" finds Zomato, Swiggy, Uber Eats and more; totals are worked out exactly from your transactions.',
           style: TS.subhead.copyWith(color: T.label2, height: 1.4),
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 18),
+        if (widget.control != null) ...[
+          Section(
+            margin: EdgeInsets.zero,
+            header: 'Do things',
+            dividerIndent: 52,
+            children: [
+              for (final s in _doThings)
+                Tile(
+                  leading: Icon(CupertinoIcons.wand_stars, color: T.purple, size: 22),
+                  title: s,
+                  onTap: () => ask(s),
+                ),
+            ],
+          ),
+          const SizedBox(height: Gap.l),
+        ],
         Section(
           margin: EdgeInsets.zero,
+          header: widget.control != null ? 'Ask' : null,
           dividerIndent: 52,
           children: [
             for (final s in _suggestions)
@@ -327,7 +433,20 @@ class AskTabState extends State<AskTab> {
   Widget _followUps() {
     final last = assistant.messages.lastWhere((m) => !m.user, orElse: () => ChatMessage(false, ''));
     if (last.error) return const SizedBox.shrink();
-    final ideas = ['And last month?', 'Which merchants?', 'Biggest ones', 'How can I spend less?'];
+    final ideas = [
+      'And last month?',
+      'Which merchants?',
+      if (widget.control != null) ...[
+        'Auto categorize',
+        'Import a file',
+        'Add a transaction',
+        'Remove a transaction',
+        'Add a category',
+        'Save this chart',
+        'Export this chart',
+      ],
+      'How can I spend less?',
+    ];
     return SizedBox(
       height: 46,
       child: ListView(
@@ -408,9 +527,29 @@ class AskTabState extends State<AskTab> {
                         ])
                       : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           RichMarkdown(m.text),
+                          if (m.action?['action'] == 'plan' && m.actionState == 'pending') ...[
+                            const SizedBox(height: Gap.s),
+                            for (final st in (m.action!['steps'] as List).whereType<Map>())
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 3, right: 8),
+                                    child: Icon(CupertinoIcons.circle, size: 12, color: T.purple),
+                                  ),
+                                  Expanded(child: RichMarkdown(describeStep(Map<String, dynamic>.from(st)))),
+                                ]),
+                              ),
+                          ],
                           if (m.action != null) ...[
                             const SizedBox(height: Gap.m),
-                            if (m.actionState == 'pending')
+                            if (m.actionState == 'running')
+                              const Row(mainAxisSize: MainAxisSize.min, children: [
+                                CupertinoActivityIndicator(radius: 8),
+                                SizedBox(width: 8),
+                                Text('Working…'),
+                              ])
+                            else if (m.actionState == 'pending')
                               Row(children: [
                                 Expanded(
                                   child: PrimaryButton('Apply', icon: CupertinoIcons.checkmark_alt, onPressed: () => _apply(m)),
@@ -463,8 +602,46 @@ class AskTabState extends State<AskTab> {
     return Glass(
       child: Container(
         decoration: BoxDecoration(border: Border(top: BorderSide(color: T.separator, width: 0.5))),
-        padding: EdgeInsets.fromLTRB(12, 8, 8, 8 + bottomPad),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+        padding: EdgeInsets.fromLTRB(8, 8, 8, 8 + bottomPad),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (_attachment != null || _reading)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+              child: Row(children: [
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(color: T.card, borderRadius: BorderRadius.circular(R.pill)),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      _reading
+                          ? const CupertinoActivityIndicator(radius: 7)
+                          : Icon(CupertinoIcons.doc_fill, size: 14, color: T.tint),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(_reading ? 'Reading file…' : _attachment!.name,
+                            maxLines: 1, overflow: TextOverflow.ellipsis, style: TS.footnote.copyWith(color: T.label)),
+                      ),
+                      if (!_reading) ...[
+                        const SizedBox(width: 6),
+                        GestureDetector(
+                          onTap: () => setState(() => _attachment = null),
+                          child: Icon(CupertinoIcons.xmark_circle_fill, size: 16, color: T.label3),
+                        ),
+                      ],
+                    ]),
+                  ),
+                ),
+              ]),
+            ),
+          Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          if (widget.control != null)
+            CupertinoButton(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(36, 40),
+              onPressed: busy || _reading ? null : _attach,
+              child: Icon(CupertinoIcons.plus_circle_fill, size: 30, color: T.label2),
+            ),
+          const SizedBox(width: 4),
           Expanded(
             child: CupertinoTextField(
               controller: _input,
@@ -473,7 +650,11 @@ class AskTabState extends State<AskTab> {
               minLines: 1,
               maxLines: 5,
               textCapitalization: TextCapitalization.sentences,
-              placeholder: enabled ? 'Ask about your spending…' : 'Import transactions first',
+              placeholder: !enabled
+                  ? 'Import transactions first'
+                  : widget.control != null
+                      ? 'Ask, or tell AI what to do…'
+                      : 'Ask about your spending…',
               style: TS.callout,
               placeholderStyle: TS.callout.copyWith(color: T.label3),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -490,12 +671,13 @@ class AskTabState extends State<AskTab> {
           CupertinoButton(
             padding: EdgeInsets.zero,
             minimumSize: const Size(40, 40),
-            onPressed: (!enabled || busy || _input.text.trim().isEmpty) ? null : () => ask(_input.text),
+            onPressed: (!enabled || busy || (_input.text.trim().isEmpty && _attachment == null)) ? null : () => ask(_input.text),
             child: busy
                 ? const SizedBox(width: 34, height: 34, child: CupertinoActivityIndicator())
                 : Icon(CupertinoIcons.arrow_up_circle_fill,
-                    size: 36, color: (!enabled || _input.text.trim().isEmpty) ? T.label3 : T.tint),
+                    size: 36, color: (!enabled || (_input.text.trim().isEmpty && _attachment == null)) ? T.label3 : T.tint),
           ),
+        ]),
         ]),
       ),
     );
