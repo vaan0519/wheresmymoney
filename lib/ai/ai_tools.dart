@@ -251,7 +251,8 @@ class AiTools {
   }) async {
     await ai.load();
     if (!ai.isReady) return null;
-    final size = ai.usesCloud ? 12000 : 3000;
+    // On-device: a part plus the rows written back must fit the model's context.
+    final size = ai.usesCloud ? 12000 : (ai.contextBudget * 0.45).round().clamp(1200, 4000);
     final parts = <String>[];
     for (var i = 0; i < text.length; i += size) {
       // Cut at a line end so a transaction isn't split between parts.
@@ -338,6 +339,83 @@ Steps you can use (field values in <>):
 ROW = {"date":"yyyy-MM-dd HH:mm","type":"Debit" (money out)|"Credit" (money in)|"<name of the series, e.g. a stock>","amount":<positive number>,"merchant":"<who/what>","category":"<category or empty>","currency":"<ISO code or empty>"}
 MATCH = {"merchant":"<text in the merchant>","date":"yyyy-MM-dd" or "yyyy-MM","amount":<n>,"type":"Debit|Credit"} (only fields the user named)''';
 
+  /// The same steps, short, for on-device models (small context).
+  static const actionsHelpShort = '''
+Steps:
+{"do":"add_transactions","rows":[ROW]}  {"do":"create_chart","name":"..","rows":[ROW]}
+{"do":"remove_transactions","match":M}  {"do":"edit_transactions","match":M,"set":{"amount":1,"merchant":".."}}
+{"do":"set_category","merchant":"..","category":".."}  {"do":"add_category","name":".."}  {"do":"remove_category","name":".."}
+{"do":"auto_categorize"} {"do":"import_file"} {"do":"import_attachment"} {"do":"import_sms"} {"do":"export"}
+{"do":"open_chart","name":".."} {"do":"save_chart","name":".."} {"do":"delete_chart","name":".."}
+{"do":"set_chart_mode","mode":"Stock"} {"do":"set_currency","code":"EUR"}
+ROW={"date":"yyyy-MM-dd HH:mm","type":"Debit"|"Credit","amount":12.5,"merchant":"..","category":".."}
+M={"merchant":"..","date":"yyyy-MM-dd","amount":1}''';
+
+  /// Clear commands done without asking a model (fast, and the same with any AI).
+  static List<Map<String, dynamic>>? quickSteps(String text, {bool hasFile = false}) {
+    final raw = text.trim().replaceAll(RegExp(r'[.!]+$'), '');
+    final t = raw.toLowerCase();
+    RegExpMatch? m(String re) => RegExp(re, caseSensitive: false).firstMatch(raw);
+    String name(RegExpMatch x) => x.group(1)!.trim().replaceAll(RegExp(r'''^["'“”]+|["'“”]+$'''), '');
+    if (hasFile && (t.isEmpty || RegExp(r'^(please )?(import|load|add|read|use|make|create|turn|chart)\b').hasMatch(t))) {
+      return [
+        {'do': 'import_attachment'}
+      ];
+    }
+    if (RegExp(r'^(please )?(auto[ -]?categori[sz]e|categori[sz]e (my |all |the )?(transactions|merchants|spending|everything)|fix (my |the )?(merchants|categories))')
+        .hasMatch(t)) {
+      return [
+        {'do': 'auto_categorize'}
+      ];
+    }
+    if (RegExp(r'^(please )?(import|read|load|get|fetch) (my |the )?(bank )?(sms|messages|texts)\b').hasMatch(t)) {
+      return [
+        {'do': 'import_sms'}
+      ];
+    }
+    if (RegExp(r'^(please )?(import|load|read|upload) (a |my |the |an )?(bank |card )?(statement|file|pdf|csv|excel|spreadsheet|sheet|stock)').hasMatch(t)) {
+      return [
+        {'do': 'import_file'}
+      ];
+    }
+    if (RegExp(r'^(please )?(export|share) (this |the |my )?chart').hasMatch(t)) {
+      return [
+        {'do': 'export'}
+      ];
+    }
+    final mode = RegExp(r'\b(switch|set|change|put)\b.*\b(stock|transaction)s? mode').firstMatch(t);
+    if (mode != null) {
+      return [
+        {'do': 'set_chart_mode', 'mode': mode.group(2) == 'stock' ? 'Stock' : 'Transaction'}
+      ];
+    }
+    final save = m(r'^(?:please )?save (?:this |the |my )?chart (?:as|named|called) (.+)$');
+    if (save != null) {
+      return [
+        {'do': 'save_chart', 'name': name(save)}
+      ];
+    }
+    final addCat = m(r'^(?:please )?(?:add|create|make|new) (?:a )?(?:new )?category (?:called |named )?(.+)$');
+    if (addCat != null) {
+      return [
+        {'do': 'add_category', 'name': name(addCat)}
+      ];
+    }
+    final rmCat = m(r'^(?:please )?(?:remove|delete) (?:the )?category (?:called |named )?(.+)$');
+    if (rmCat != null) {
+      return [
+        {'do': 'remove_category', 'name': name(rmCat)}
+      ];
+    }
+    final open = m(r'^(?:please )?open (?:the |my )?(?:saved )?chart (?:called |named )?(.+)$');
+    if (open != null) {
+      return [
+        {'do': 'open_chart', 'name': name(open)}
+      ];
+    }
+    return null;
+  }
+
   /// Plans what to do for a request: {"reply": "<short text>", "steps": [ {...}, ... ]}.
   /// No steps means it is a question (the caller answers it from the data).
   static Future<({String reply, List<Map<String, dynamic>> steps})> plan(
@@ -348,8 +426,9 @@ MATCH = {"merchant":"<text in the merchant>","date":"yyyy-MM-dd" or "yyyy-MM","a
     List<({bool user, String text})> history = const [],
   }) async {
     final now = DateTime.now();
+    final small = !ai.usesCloud;
     final system = 'You run the money app "Where\'s My Money" for the user. Turn their request into steps the app performs. '
-        'Today is ${DateFormat('EEEE yyyy-MM-dd HH:mm').format(now)}.\n$actionsHelp\n'
+        'Today is ${DateFormat('EEEE yyyy-MM-dd HH:mm').format(now)}.\n${small ? actionsHelpShort : actionsHelp}\n'
         'Categories: ${categories.join(' | ')}\n'
         'Rules: use only the steps above; take values from the request, the attached data and APP STATE; '
         'never invent transactions; for data in the message, a link or an attachment, put every row in the steps '
@@ -360,8 +439,17 @@ MATCH = {"merchant":"<text in the merchant>","date":"yyyy-MM-dd" or "yyyy-MM","a
       for (final h in history) AiTurn(h.user, h.text),
       AiTurn(true, attachment == null ? request : '$request\n\nATTACHED:\n$attachment'),
     ];
-    final out = await ai.complete(system: system, turns: turns);
-    final j = _json(out);
+    var out = await ai.complete(system: system, turns: turns);
+    var j = _json(out);
+    if (j is! Map) {
+      // Small on-device models sometimes answer in prose: ask once more for JSON only.
+      out = await ai.complete(system: system, turns: [
+        ...turns,
+        AiTurn(false, out),
+        AiTurn(true, 'Reply with only the JSON object {"reply":"...","steps":[...]} and nothing else.'),
+      ]);
+      j = _json(out);
+    }
     if (j is! Map) return (reply: '', steps: <Map<String, dynamic>>[]);
     final steps = <Map<String, dynamic>>[
       for (final s in (j['steps'] is List ? j['steps'] as List : const []))

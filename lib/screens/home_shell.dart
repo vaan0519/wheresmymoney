@@ -1193,7 +1193,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
   List<String> get _categories => [...allCategories.where((c) => c != 'N/A'), ...CustomCategoryStorage.load()];
 
   @override
-  String stateText() {
+  String stateText({bool compact = false}) {
     final b = StringBuffer();
     final hasData = csvData.isNotEmpty && csvData != "No data imported.";
     b.writeln('Open chart: "$appBarTitle" (source: ${importSource.isEmpty ? 'none' : importSource}, mode: $selectedSummaryMode)');
@@ -1212,9 +1212,10 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
         if (x.merchant.isNotEmpty) counts[x.merchant] = (counts[x.merchant] ?? 0) + 1;
       }
       final top = counts.keys.toList()..sort((a, c) => counts[c]!.compareTo(counts[a]!));
-      b.writeln('Merchants (most used first): ${top.take(80).join(' | ')}');
+      final nRows = compact ? 8 : 40;
+      b.writeln('Merchants (most used first): ${top.take(compact ? 20 : 80).join(' | ')}');
       b.writeln('Latest transactions (date | type | amount | merchant | category):');
-      for (final x in t.skip(t.length > 40 ? t.length - 40 : 0)) {
+      for (final x in t.skip(t.length > nRows ? t.length - nRows : 0)) {
         b.writeln('${df.format(x.date)} | ${x.type} | ${x.amount.toStringAsFixed(2)} | ${x.merchant} | ${x.category}${x.custom ? ' | added' : ''}');
       }
     } else {

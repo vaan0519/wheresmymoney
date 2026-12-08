@@ -8,7 +8,8 @@ abstract class AppControl {
   Ledger get ledger;
 
   /// The open chart, its columns and recent rows, saved charts, categories, currency…
-  String stateText();
+  /// [compact]: a short version for on-device models with a small context.
+  String stateText({bool compact = false});
 
   /// Runs one step ({"do": "add_transactions", ...}); returns what happened, for the chat.
   Future<String> perform(Map<String, dynamic> step, {Object? attachment});

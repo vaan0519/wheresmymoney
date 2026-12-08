@@ -166,19 +166,33 @@ $facts''';
       // to turn into a chart)? Plan the steps; the user confirms them with Apply.
       final links = await _readLinks(text);
       if (control != null && (attachment != null || links != null || AiTools.looksLikeCommand(text))) {
+        // Clear commands ("auto categorize", "import my SMS", "save this chart as X", a file
+        // to import) need no model: same result with on-device AI and API keys.
+        final quick = AiTools.quickSteps(text,
+            hasFile: attachment != null && (attachment.isTable || attachment.ext == 'pdf') && links == null);
+        if (quick != null) {
+          answer
+            ..action = {'action': 'plan', 'steps': quick}
+            ..actionState = 'pending'
+            ..attachment = attachment
+            ..text = 'Here\'s what I\'ll do:';
+          return;
+        }
         answer.text = attachment != null ? 'Reading ${attachment.name}…' : (links != null ? 'Reading the link…' : '');
         notifyListeners();
+        final small = !ai.usesCloud;
+        final room = small ? (ai.contextBudget * 0.5).round().clamp(1000, 4000) : 24000;
         final data = [
-          if (attachment != null) 'File "${attachment.name}":\n${attachment.asText(maxChars: ai.usesCloud ? 24000 : 4000)}',
-          if (links != null) links,
+          if (attachment != null) 'File "${attachment.name}":\n${attachment.asText(maxChars: room)}',
+          if (links != null) links.length > room ? links.substring(0, room) : links,
         ].join('\n\n');
         final p = await AiTools.plan(
           text.isEmpty ? 'Make a chart from this.' : text,
-          appState: control.stateText(),
+          appState: control.stateText(compact: small),
           categories: [...allCategories.where((c) => c != 'N/A'), ...CustomCategoryStorage.load()],
           attachment: data.isEmpty ? null : data,
           history: [
-            for (final m in history.skip(history.length > 4 ? history.length - 4 : 0))
+            for (final m in history.skip(history.length > (small ? 2 : 4) ? history.length - (small ? 2 : 4) : 0))
               (user: m.user, text: m.text.length > 600 ? m.text.substring(0, 600) : m.text),
           ],
         );
