@@ -1529,7 +1529,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       }
 
       final touchable = GestureDetector(
+        key: const ValueKey('bar-touch'),
         behavior: HitTestBehavior.opaque,
+        dragStartBehavior: DragStartBehavior.down,
         onTapUp: (d) {
           if (d.localPosition.dx < leftW) return;
           final i = indexAt(d.localPosition.dx);
@@ -1542,18 +1544,21 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         onLongPressMoveUpdate: (d) => pick(indexAt(d.localPosition.dx)),
         child: chart,
       );
-      if (_touchedBar < 0 || _touchedBar >= count) return touchable;
+      // Same tree with or without the card: rebuilding the gesture layer in another place
+      // mid-drag cancelled the first drag (it only worked on the second touch).
+      final shown = _touchedBar >= 0 && _touchedBar < count;
       const cardW = 220.0;
-      final barX = leftW + (_touchedBar + 0.5) * slot;
+      final barX = leftW + ((shown ? _touchedBar : 0) + 0.5) * slot;
       final left = (barX - cardW / 2).clamp(0.0, (box.maxWidth - cardW).clamp(0.0, double.infinity));
       return Stack(clipBehavior: Clip.none, children: [
         touchable,
-        Positioned(
-          left: left,
-          top: -18,
-          width: cardW,
-          child: _barDetails(dates[_touchedBar], types),
-        ),
+        if (shown)
+          Positioned(
+            left: left,
+            top: -18,
+            width: cardW,
+            child: _barDetails(dates[_touchedBar], types),
+          ),
       ]);
     });
   }
