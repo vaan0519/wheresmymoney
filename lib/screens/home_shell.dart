@@ -170,7 +170,9 @@ class _HomeScreenState extends State<HomeScreen> {
         List<Map<String, String>> filtered = _filterTransactionsOnAccountCardSelection(transactions,
             savedAccounts?.map((e) => e.toString()).toList(), savedCards?.map((e) => e.toString()).toList());
         // SMS in other currencies are shown in the app currency (last known rate, so opening stays quick).
-        await Converter.convertRows(filtered, to: appCurrencyCode(), quick: true);
+        AiTools.applySmsReads(filtered);
+        await Converter.convertRows(filtered, to: appCurrencyCode(), keepSource: true, quick: true);
+        _lastSms = filtered;
         String csv = await TransactionParser.exportToCSV(filtered);
         csvData = csv;
         importSource = "sms";
@@ -205,6 +207,57 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     }
     if (mounted) setState(_chartChanged);
+    if (importSource == "sms") WidgetsBinding.instance.addPostFrameCallback((_) => _aiReadSms());
+  }
+
+  /// SMS transactions of the open chart (converted, with "_sms" bodies) for AI to re-read.
+  List<Map<String, String>>? _lastSms;
+  bool _readingSms = false;
+
+  /// Lets AI read the open chart's SMS once (cached): a cleaner merchant for each,
+  /// and drops OTPs/offers the rules took for payments. Then the chart and its
+  /// categories are rebuilt from the new merchants.
+  Future<void> _aiReadSms({bool manual = false}) async {
+    final txns = _lastSms;
+    if (_readingSms || txns == null || importSource != "sms") {
+      if (manual && importSource != "sms") _snack('Open your Bank SMS chart first.');
+      return;
+    }
+    await ai.load();
+    if (!ai.isReady) {
+      if (manual) _snack('Set up Ask AI first: Settings → Ask AI.');
+      return;
+    }
+    if (!manual && !AiTools.assist) return;
+    final sms = <String, String>{
+      for (final t in txns)
+        if ((t['_sms'] ?? '').isNotEmpty) AiTools.smsKey(t['datetime'] ?? '', t['_sms']!): t['_sms']!
+    };
+    final known = AiTools.smsReads();
+    final todo = sms.keys.where((k) => !known.containsKey(k)).length;
+    if (todo == 0) {
+      if (manual) _snack('AI has already read these SMS.');
+      return;
+    }
+    _readingSms = true;
+    _snack('✨ AI is reading $todo SMS to find merchants…');
+    try {
+      final reads = await AiTools.readSms(sms);
+      final changed = AiTools.applySmsReads(txns, reads);
+      if (!mounted || !identical(txns, _lastSms) || importSource != "sms") return;
+      if (changed > 0) {
+        csvData = await TransactionParser.exportToCSV(txns);
+        _parseCsvDataForChartBuild();
+        setState(_chartChanged); // new merchants → categories are worked out again (AI fills the rest)
+        _snack('✨ AI fixed $changed SMS transactions.');
+      } else if (manual) {
+        _snack('AI found nothing to fix.');
+      }
+    } catch (e) {
+      if (manual) _snack('AI error: ${'$e'.replaceFirst('Exception: ', '')}');
+    } finally {
+      _readingSms = false;
+    }
   }
 
   /// Remembers the current CSV so the chart comes back after a restart.
@@ -419,7 +472,7 @@ class _HomeScreenState extends State<HomeScreen> {
           '_iso': di < 0 ? '' : (parseCustomDate('${r[di]}')?.toIso8601String() ?? ''),
         }
     ];
-    final failed = await Converter.convertRows(maps, to: app, dateKey: '_iso');
+    final failed = await Converter.convertRows(maps, to: app, dateKey: '_iso', keepSource: true);
     final out = <List<dynamic>>[
       [...header, 'Original Amount']
     ];
@@ -590,7 +643,9 @@ class _HomeScreenState extends State<HomeScreen> {
         // to the app currency with that day's rate; the original stays in "Original Amount".
         final app = appCurrencyCode();
         final foreign = filtered.where((t) => (t["Currency"] ?? app) != app).length;
-        final failed = await Converter.convertRows(filtered, to: app);
+        AiTools.applySmsReads(filtered);
+        final failed = await Converter.convertRows(filtered, to: app, keepSource: true);
+        _lastSms = filtered;
         if (foreign > 0) {
           _snack(failed == 0
               ? "Converted $foreign transactions from other currencies to $app."
@@ -601,6 +656,7 @@ class _HomeScreenState extends State<HomeScreen> {
         importSource = "sms";
         _parseCsvDataForChartBuild();
         _showChart();
+        WidgetsBinding.instance.addPostFrameCallback((_) => _aiReadSms());
       } else {
         _snack("SMS import cancelled.");
       }
@@ -960,10 +1016,13 @@ class _HomeScreenState extends State<HomeScreen> {
     final v = await showIosActionSheet<String>(context, title: appBarTitle, actions: const [
       SheetAction('Save Chart', 'save', icon: CupertinoIcons.tray_arrow_down),
       SheetAction('Export as CSV', 'export', icon: CupertinoIcons.square_arrow_up),
-      SheetAction('Categorise with AI', 'ai_cat', icon: CupertinoIcons.sparkles),
+      SheetAction('Fix Merchants & Categories with AI', 'ai_cat', icon: CupertinoIcons.sparkles),
       SheetAction('Open Another Chart', 'charts', icon: CupertinoIcons.square_stack_3d_up),
     ]);
-    if (v == 'ai_cat') await _aiCategorize(manual: true);
+    if (v == 'ai_cat') {
+      if (importSource == "sms") await _aiReadSms(manual: true);
+      await _aiCategorize(manual: true);
+    }
     if (v == 'save') await _handleSaveChart();
     if (v == 'charts') _scaffoldKey.currentState?.openDrawer();
     if (v == 'export') {
@@ -1043,7 +1102,6 @@ class _HomeScreenState extends State<HomeScreen> {
         middle: Text(appBarTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           NavIconButton(icon: CupertinoIcons.sparkles, tooltip: 'Ask AI', onPressed: _openAsk),
-          NavIconButton(icon: CupertinoIcons.tray_arrow_down, tooltip: 'Save chart', onPressed: _handleSaveChart),
           NavIconButton(icon: CupertinoIcons.ellipsis_circle, tooltip: 'More', onPressed: _overviewMenu),
         ]),
       ),

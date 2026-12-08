@@ -59,6 +59,18 @@ class AggregationParams {
 
 // ---------- Helper functions start ------------
 
+/// Symbol of the currency the open chart shows (one currency picked, or the app's).
+String _chartSymbol = '';
+String _chartSym() => _chartSymbol.isNotEmpty ? _chartSymbol : getPrimaryCurrencySymbol();
+
+/// "INR 500.00" → (INR, 500.0); a plain number → (null, value).
+(String?, double?) _splitOriginal(String text) {
+  final t = text.trim();
+  final m = RegExp(r'^([A-Z]{3})\s+(-?[\d.,]+)$').firstMatch(t);
+  if (m != null) return (m.group(1), double.tryParse(m.group(2)!.replaceAll(',', '')));
+  return (null, double.tryParse(t.replaceAll(',', '')));
+}
+
 /// Returns aggregation parameters based on the selected period in the chart (updateDisplayData)
 AggregationParams _getAggregationParams(String period, DateTime currentDate) {
   switch (period) {
@@ -238,7 +250,7 @@ List<Widget> _buildOverlayLabels({
         ),
         child: Center(
           child: Text(
-            "${getPrimaryCurrencySymbol()}${formatYAxisValue(dot.value, 1)}",
+            "${_chartSym()}${formatYAxisValue(dot.value, 1)}",
             style: TextStyle(
               color: getColorForType(dot.series),
               fontSize: 11,
@@ -329,6 +341,16 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   DateTime? _periodStart;
   // The shown period's buckets, so the pie counts exactly what the tiles and line count.
   Set<DateTime> _pieBuckets = {};
+
+  // Filters (not in Stock mode): one source currency (null = all, converted to the
+  // app currency) and one category (null = all). Rows hidden by them aren't counted anywhere.
+  String? _currencyFilter;
+  String? _categoryFilter;
+  List<String> _currencies = []; // currencies read from the source (SMS/CSV), app currency first
+  List<bool> _inCurrency = []; // row passes the currency filter
+  List<bool> _visible = []; // row passes both filters
+  List<String> _rowCategory = [];
+  bool _show(int i) => i >= _visible.length || _visible[i];
   DateTime Function(DateTime)? _pieKey;
   Set<String> _selectedTypes = {};
 
@@ -341,6 +363,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   @override
   void dispose() {
+    _chartSymbol = '';
     _scrollController.dispose();
     super.dispose();
   }
@@ -622,6 +645,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       // Aggregate 'Value'
       Map<DateTime, double> alignedData = {for (var ts in timestamps) ts: 0.0};
       for (int idx in indices) {
+        if (!_show(idx)) continue;
         DateTime bucketKey = keyGenerator(_dates[idx]);
         if (alignedData.containsKey(bucketKey)) {
           if (_selectedSummaryMode == "Stock") { // Closing price is set as aggregated value in case of 'Stock' mode.
@@ -645,11 +669,12 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
       // Aggregate extra columns.
       for (int idx in indices) {
+        if (!_show(idx)) continue;
         DateTime bucketKey = keyGenerator(_dates[idx]);
         for (var extraKey in extraKeys) {
           var extraValue = data[extraKey]?[idx];
           if (extraValue != null) {
-            String formatted = "$extraValue\n(${getPrimaryCurrencySymbol()}. ${_values[idx]})";
+            String formatted = "$extraValue\n(${_chartSym()}. ${_values[idx]})";
             if (alignedExtras[extraKey]![bucketKey] == null) {
               alignedExtras[extraKey]![bucketKey] = [formatted];
             } else if (alignedExtras[extraKey]![bucketKey] is List) {
@@ -834,6 +859,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     AggregationParams params =
     _getAggregationParams(_selectedPeriod, currentDate);
     _lastData = newData.isEmpty ? widget.data : newData;
+    _applyFilters();
     _periodStart = params.startDate;
     _pieTouched = -1;
     _aggregateByType(
@@ -877,7 +903,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             'Timestamp': _formatTimestamp(filteredDates[i]),
             'rawDate': filteredDates[i],
             'rawTimestamp': filteredDates[i],
-            'Value': "${getPrimaryCurrencySymbol()}. ${_selectedSummaryMode != "Stock"? _formatYAxisValue(filteredValues[i], 2): filteredValues[i]}",
+            'Value': "${_chartSym()}. ${_selectedSummaryMode != "Stock"? _formatYAxisValue(filteredValues[i], 2): filteredValues[i]}",
             'Type': type,
           };
           if (_selectedPeriod == '1D') {
@@ -1659,6 +1685,151 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     );
   }
 
+  /// Reads each row's source currency and category, then applies the currency and
+  /// category filters: hidden rows get no value, and with one currency picked the
+  /// values are that currency's own amounts (not converted).
+  void _applyFilters() {
+    final n = _values.length;
+    final app = appCurrencyCode();
+    final stock = _selectedSummaryMode == "Stock";
+    final curCol = (widget.data['Currency'] ?? const []).map((e) => '${e ?? ''}'.trim()).toList();
+    final origCol = (widget.data['Original Amount'] ?? const []).map((e) => '${e ?? ''}').toList();
+    final catCol = (_lastData['Category'] ?? const []).map((e) => '$e').toList();
+    final found = <String>{};
+    _inCurrency = List.filled(n, true);
+    _visible = List.filled(n, true);
+    _rowCategory = List.filled(n, 'Uncategorised');
+    for (var i = 0; i < n; i++) {
+      var src = i < curCol.length && curCol[i].isNotEmpty && curCol[i] != 'N/A' && curCol[i] != 'NA' ? curCol[i] : app;
+      double? own = _values[i]; // amount in the source currency
+      double? converted = _values[i]; // amount in the app currency (null: no rate)
+      final orig = i < origCol.length ? origCol[i].trim() : '';
+      if (orig.isNotEmpty && orig != 'N/A') {
+        final (code, v) = _splitOriginal(orig);
+        if (code != null) src = code; // older imports kept the source only here
+        own = v ?? own;
+      } else if (src != app) {
+        converted = null; // never converted (no rate when imported)
+      }
+      found.add(src);
+      var cat = i < catCol.length ? catCol[i] : 'N/A';
+      if (cat == 'N/A' || cat == 'NA' || cat == 'null' || cat.isEmpty) cat = 'Uncategorised';
+      _rowCategory[i] = cat;
+      if (stock) continue;
+      final f = _currencyFilter;
+      _inCurrency[i] = f == null ? converted != null : src == f;
+      _values[i] = (f == null ? converted : own) ?? 0;
+      _visible[i] = _inCurrency[i] && (_categoryFilter == null || cat == _categoryFilter);
+      if (!_visible[i]) _values[i] = 0;
+    }
+    _currencies = [
+      if (found.contains(app)) app,
+      ...(found.where((c) => c != app).toList()..sort()),
+    ];
+    if (_currencyFilter != null && !_currencies.contains(_currencyFilter)) {
+      _currencyFilter = null;
+      _applyFilters();
+      return;
+    }
+    final c = currencyByCode(_currencyFilter);
+    _chartSymbol = _currencyFilter == null || c == null || c.symbols.isEmpty ? '' : c.symbols.first;
+  }
+
+  /// Shows only one currency's transactions (in that currency), or all of them converted.
+  Future<void> _pickCurrencyFilter() async {
+    final app = appCurrencyCode();
+    final v = await showIosActionSheet<String>(context,
+        title: 'Show transactions in',
+        message: 'Currencies found in this chart\'s SMS or file.',
+        actions: [
+          SheetAction('All, converted to $app', '*', icon: CupertinoIcons.globe),
+          for (final c in _currencies)
+            SheetAction('Only $c${c == app ? ' (app currency)' : ''}', c, icon: CupertinoIcons.money_dollar_circle),
+        ]);
+    if (v == null || !mounted) return;
+    haptic();
+    setState(() {
+      _currencyFilter = v == '*' ? null : v;
+      _updateDisplayData();
+    });
+  }
+
+  void _setCategoryFilter(String? c) {
+    haptic();
+    setState(() {
+      _categoryFilter = _categoryFilter == c ? null : c;
+      _pieTouched = -1;
+      _updateDisplayData();
+    });
+  }
+
+  /// Categories of the shown period (selected tiles, picked currency) as tiles to filter by.
+  Widget _categoryTiles() {
+    final keyOf = _pieKey;
+    if (keyOf == null || _selectedSummaryMode == "Stock") return const SizedBox.shrink();
+    final sums = <String, double>{};
+    for (var i = 0; i < _dates.length && i < _rowCategory.length; i++) {
+      if (i < _inCurrency.length && !_inCurrency[i]) continue;
+      if (!_selectedTypes.contains(_types[i])) continue;
+      if (!_pieBuckets.contains(keyOf(_dates[i]))) continue;
+      sums[_rowCategory[i]] = (sums[_rowCategory[i]] ?? 0) + _ownValue(i).abs();
+    }
+    if (_categoryFilter != null) sums.putIfAbsent(_categoryFilter!, () => 0);
+    if (sums.isEmpty) return const SizedBox.shrink();
+    final list = sums.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    Widget tile(String label, String? value, Color c, bool on, VoidCallback tap) => Pressable(
+          onTap: tap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            decoration: BoxDecoration(
+              color: on ? c.withValues(alpha: T.dark ? 0.22 : 0.14) : T.card2,
+              borderRadius: BorderRadius.circular(R.pill),
+              border: Border.all(color: on ? c : T.separator.withValues(alpha: 0.5), width: on ? 1.2 : 0.6),
+              boxShadow: T.dark ? null : [BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 6, offset: const Offset(0, 2))],
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Container(width: 8, height: 8, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
+              const SizedBox(width: 6),
+              Text(label, style: TS.footnote.copyWith(color: on ? T.label : T.label2, fontWeight: on ? FontWeight.w600 : FontWeight.w500)),
+              if (value != null) ...[
+                const SizedBox(width: 6),
+                Text(value, style: TS.money(TS.footnote).copyWith(color: T.label, fontWeight: FontWeight.w600)),
+              ],
+            ]),
+          ),
+        );
+    Color colorOf(String k) => k == 'Uncategorised' ? T.gray : T.forCategory(k);
+    return SizedBox(
+      height: 44,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        children: [
+          tile('All', null, T.tint, _categoryFilter == null, () => _setCategoryFilter(null)),
+          for (final e in list) ...[
+            const SizedBox(width: 8),
+            tile(e.key, '${_chartSym()}${_formatYAxisValue(e.value, 1)}', colorOf(e.key), _categoryFilter == e.key,
+                () => _setCategoryFilter(e.key)),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// A row's value as counted in the current currency view, ignoring the category filter.
+  double _ownValue(int i) {
+    if (_categoryFilter == null || i >= _visible.length || _visible[i]) return _values[i];
+    // Hidden only by the category filter: work its value out again.
+    final raw = (widget.data['values'] ?? const [])[i];
+    final v = raw is num ? raw.toDouble() : 0.0;
+    if (_currencyFilter == null) return v;
+    final orig = '${(widget.data['Original Amount'] ?? const []).elementAtOrNull(i) ?? ''}'.trim();
+    if (orig.isNotEmpty && orig != 'N/A') return _splitOriginal(orig).$2 ?? v;
+    return v;
+  }
+
   String _typeName(String type) =>
       type.toLowerCase() == "debit" ? "Outflow" : (type.toLowerCase() == "credit" ? "Income" : type);
 
@@ -1681,13 +1852,22 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       );
     }
     final multi = selected.length > 1;
+    // With a category picked below, the pie splits it by merchant instead.
+    final byMerchant = _categoryFilter != null;
+    final merchants = (_lastData['Merchant'] ?? const []).map((m) => '${m ?? ''}'.trim()).toList();
     final sums = <String, double>{};
     final colorKey = <String, String>{};
     for (var i = 0; i < _dates.length && i < _values.length && i < _types.length; i++) {
+      if (!_show(i)) continue;
       if (!_selectedTypes.contains(_types[i])) continue;
       if (!_pieBuckets.contains(keyOf(_dates[i]))) continue;
       var cat = i < cats.length ? cats[i] : 'N/A';
       if (cat == 'N/A' || cat == 'NA' || cat == 'null' || cat.isEmpty) cat = 'Uncategorised';
+      if (byMerchant) {
+        var m = i < merchants.length ? merchants[i] : '';
+        if (m.isEmpty || m == 'N/A' || m == 'NA') m = 'Unknown';
+        cat = m;
+      }
       final key = multi ? '$cat · ${_typeName(_types[i])}' : cat;
       colorKey[key] = cat;
       sums[key] = (sums[key] ?? 0) + _values[i];
@@ -1710,12 +1890,18 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       colorKey['Other'] = 'Other';
     }
     final total = entries.fold(0.0, (a, e) => a + e.value);
+    const palette = [
+      Color(0xFF0A84FF), Color(0xFFFF9F0A), Color(0xFF30D158), Color(0xFFBF5AF2),
+      Color(0xFFFF375F), Color(0xFF64D2FF), Color(0xFFFFD60A), Color(0xFFAC8E68),
+    ];
     Color colorOf(String k) {
       final c = colorKey[k] ?? k;
-      return c == 'Uncategorised' || c == 'Other' ? T.gray : T.forCategory(c);
+      if (c == 'Uncategorised' || c == 'Other' || c == 'Unknown') return T.gray;
+      if (byMerchant) return palette[entries.indexWhere((e) => e.key == k).clamp(0, palette.length - 1)];
+      return T.forCategory(c);
     }
-    final sym = getPrimaryCurrencySymbol();
-    final centreLabel = selected.map(_typeName).join(' + ');
+    final sym = _chartSym();
+    final centreLabel = byMerchant ? _categoryFilter! : selected.map(_typeName).join(' + ');
     if (_pieTouched >= entries.length) _pieTouched = -1;
 
     return LayoutBuilder(builder: (context, box) {
@@ -1805,16 +1991,15 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   Widget _summaryStrip() {
     final typeEntries = _displayValuesByType.entries.toList();
+    // Up to two tiles share the width, centred (nothing to scroll); three or more scroll.
     return SizedBox(
       height: 142,
-      child: ListView.separated(
-        controller: _scrollController,
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-        itemCount: typeEntries.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 10),
-        itemBuilder: (context, colIndex) {
+      child: LayoutBuilder(builder: (context, box) {
+        const pad = 12.0, gap = 10.0;
+        final n = typeEntries.length;
+        final fits = n <= 2;
+        final width = fits && n > 0 ? ((box.maxWidth - pad * 2 - gap * (n - 1)) / n).clamp(100.0, 220.0) : 172.0;
+        Widget tileAt(int colIndex) {
           final entry = typeEntries[colIndex];
           String type = entry.key;
           List<double> values = entry.value;
@@ -1883,7 +2068,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             },
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
-              width: 172,
+              width: width,
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
               decoration: BoxDecoration(
                 color: selected ? c.withValues(alpha: T.dark ? 0.16 : 0.10) : T.card2,
@@ -1914,7 +2099,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                     child: Text(
                       stock
                           ? '${_formatYAxisValue(change, 1)} (${_formatYAxisValue(percentChange, 1)}%)'
-                          : '${getPrimaryCurrencySymbol()}${_formatYAxisValue(sum, 1)}',
+                          : '${_chartSym()}${_formatYAxisValue(sum, 1)}',
                       style: TS.money(TS.headline).copyWith(fontSize: 19, fontWeight: FontWeight.w700),
                     ),
                   ),
@@ -1927,8 +2112,32 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
               ),
             ),
           );
-        },
-      ),
+        }
+
+        if (fits) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(pad, 4, pad, 12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                for (var i = 0; i < n; i++) ...[
+                  if (i > 0) const SizedBox(width: gap),
+                  tileAt(i),
+                ],
+              ],
+            ),
+          );
+        }
+        return ListView.separated(
+          controller: _scrollController,
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(pad, 4, pad, 12),
+          itemCount: n,
+          separatorBuilder: (_, __) => const SizedBox(width: gap),
+          itemBuilder: (context, i) => tileAt(i),
+        );
+      }),
     );
   }
 
@@ -1993,6 +2202,25 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                       ]),
                     ),
                   ),
+                  if (_selectedSummaryMode != "Stock" &&
+                      (_currencies.length > 1 || (_currencies.length == 1 && _currencies.first != appCurrencyCode())))
+                    Pressable(
+                      onTap: _pickCurrencyFilter,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: _currencyFilter != null ? T.tint.withValues(alpha: 0.14) : T.fill,
+                          borderRadius: BorderRadius.circular(R.pill),
+                        ),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Text(_currencyFilter ?? 'All · ${appCurrencyCode()}',
+                              style: TS.footnote.copyWith(
+                                  color: _currencyFilter != null ? T.tint : T.label, fontWeight: FontWeight.w600)),
+                          const SizedBox(width: 3),
+                          Icon(CupertinoIcons.chevron_up_chevron_down, size: 12, color: T.label2),
+                        ]),
+                      ),
+                    ),
                   NavIconButton(icon: CupertinoIcons.ellipsis_circle, tooltip: 'Edit chart', onPressed: _openEditMenu),
                 ]),
               ),
@@ -2020,6 +2248,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                   ),
                 ),
               ),
+              _categoryTiles(),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                 child: Row(

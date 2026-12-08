@@ -78,6 +78,105 @@ class AiTools {
   }
 
   // ---------------------------------------------------------------------------
+  // SMS: who was paid (the rules often pick up bank text instead)
+  // ---------------------------------------------------------------------------
+
+  static const _smsKey = 'ai_sms_reads';
+
+  /// Key of one SMS in the cache (date + text, so the same text on another day is separate).
+  static String smsKey(String date, String body) => '${body.hashCode}_${body.length}_$date';
+
+  /// Earlier answers: key → {"m": merchant, "t": "debit"/"credit", "x": true when not a transaction}.
+  static Map<String, Map<String, dynamic>> smsReads() {
+    final raw = _box.read(_smsKey);
+    if (raw is! Map) return {};
+    return {
+      for (final e in raw.entries)
+        if (e.value is Map) '${e.key}': Map<String, dynamic>.from(e.value as Map)
+    };
+  }
+
+  static Future<void> clearSmsReads() => _box.remove(_smsKey);
+
+  /// Hides long numbers (account, card and reference numbers) before an SMS leaves the phone.
+  static String _mask(String body) =>
+      body.replaceAllMapped(RegExp(r'\d{8,}'), (m) => '#' * 6).replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  /// Reads bank SMS with AI: the merchant or person paid (or who paid), debit/credit,
+  /// and whether it is a real transaction at all (not an OTP, offer or reminder).
+  /// [sms]: key → body. Answers are cached, so each SMS is read once.
+  static Future<Map<String, Map<String, dynamic>>> readSms(
+    Map<String, String> sms, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    await ai.load();
+    final cache = smsReads();
+    final todo = sms.keys.where((k) => !cache.containsKey(k)).toList();
+    if (!ai.isReady || todo.isEmpty) return cache;
+    final size = ai.usesCloud ? 25 : 6;
+    const system = 'You read bank and card SMS from any country and language. For each numbered SMS give: '
+        '"m": the merchant, shop, service or person the money went to (for a debit) or came from (for a credit), '
+        'as a short clean name people use ("Swiggy", "Amazon", "REWE", "Netflix", "Rahul Sharma"). '
+        'Use the payee in UPI ids or card descriptors (paytmqr.swiggy@ybl -> Swiggy, AMZN Mktp -> Amazon). '
+        'Never use the bank, card or account name, "UPI", "POS" or "NEFT" as the merchant; if no payee is named, '
+        'use what the money was for ("ATM Withdrawal", "Salary", "Interest", "Card Bill") or "Unknown". '
+        '"t": "debit" or "credit". '
+        '"x": true only if it is not a completed transaction (OTP, offer, request, reminder, failed or declined). '
+        'Reply with only a JSON object: {"1": {"m": "...", "t": "debit"}, "2": {...}}.';
+    var changed = false;
+    for (var i = 0; i < todo.length; i += size) {
+      final part = todo.sublist(i, i + size > todo.length ? todo.length : i + size);
+      final text = [for (var j = 0; j < part.length; j++) '${j + 1}. ${_mask(sms[part[j]]!)}'].join('\n');
+      try {
+        final j = _json(await _ask(system, 'SMS:\n$text'));
+        if (j is Map) {
+          for (var n = 0; n < part.length; n++) {
+            final a = j['${n + 1}'];
+            if (a is! Map) continue;
+            final m = '${a['m'] ?? ''}'.trim();
+            final t = '${a['t'] ?? ''}'.trim().toLowerCase();
+            cache[part[n]] = {
+              if (m.isNotEmpty && m.length <= 60) 'm': m,
+              if (t == 'debit' || t == 'credit') 't': t,
+              if (a['x'] == true) 'x': true,
+            };
+            changed = true;
+          }
+        }
+      } catch (_) {
+        if (i == 0 && !changed) rethrow;
+      }
+      onProgress?.call(i + part.length, todo.length);
+      if (changed) await _box.write(_smsKey, cache);
+    }
+    return cache;
+  }
+
+  /// Puts AI's reading of each SMS (see [readSms]) into parsed SMS transactions
+  /// (with "_sms" = body): a better Merchant, and drops what isn't a transaction.
+  /// Returns how many changed.
+  static int applySmsReads(List<Map<String, String>> txns, [Map<String, Map<String, dynamic>>? reads]) {
+    final r = reads ?? smsReads();
+    if (r.isEmpty) return 0;
+    var changed = 0;
+    txns.removeWhere((t) {
+      final a = r[smsKey(t['datetime'] ?? '', t['_sms'] ?? '')];
+      if (a == null) return false;
+      if (a['x'] == true) {
+        changed++;
+        return true;
+      }
+      final m = a['m'] as String?;
+      if (m != null && m != 'Unknown' && m != t['Merchant']) {
+        t['Merchant'] = m;
+        changed++;
+      }
+      return false;
+    });
+    return changed;
+  }
+
+  // ---------------------------------------------------------------------------
   // Import: which column is which
   // ---------------------------------------------------------------------------
 

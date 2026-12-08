@@ -529,12 +529,33 @@ mixin _ImportAssist<W extends StatefulWidget> on State<W> {
     Map<String, List<String>> extraChoices = const {},
     required void Function(Map<String, String> m) apply,
   }) async {
-    if (!AiTools.available) return;
+    await Future<void>.delayed(Duration.zero); // after the first frame (setState isn't allowed in initState)
+    if (!mounted || !AiTools.available) return;
     setState(() => aiBusy = true);
     try {
-      final m = await AiTools.mapColumns(headers: headers, table: table, fields: fields, extraChoices: extraChoices);
+      final ask = {
+        ...fields,
+        if (currencyColumn == null)
+          '_currency': 'column holding the currency code or symbol of each row (EUR, INR, \$…), only if the file has one',
+      };
+      final m = await AiTools.mapColumns(headers: headers, table: table, fields: ask, extraChoices: extraChoices);
       if (mounted && m.isNotEmpty) {
         setState(() {
+          final cc = m.remove('_currency');
+          if (cc != null && currencyColumn == null) {
+            // Use it only if its cells really name currencies.
+            final i = headers.indexOf(cc);
+            final codes = <String>{
+              for (final r in table.skip(1).take(50))
+                if (i >= 0 && i < r.length)
+                  if (currencyInText('${r[i]}', appCurrencyCode()) case final c?) c,
+            };
+            if (codes.isNotEmpty) {
+              currencyColumn = cc;
+              currencyDetected = true;
+              if (codes.length == 1) fileCurrency = codes.first;
+            }
+          }
           apply(m);
           aiFilled = true;
         });

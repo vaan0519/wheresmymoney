@@ -275,9 +275,12 @@ class Converter {
   /// rate of each row's day (or, when [quick], the last known rate: no waiting at start).
   /// The original value is kept in "Original Amount" (e.g. "INR 500.00").
   /// Returns how many rows could not be converted (left as they were).
+  /// With [keepSource] the currency column keeps the source currency (imports: the
+  /// chart can then show one currency's transactions); otherwise it becomes [to] (exports).
   static Future<int> convertRows(
     List<Map<String, String>> rows, {
     required String to,
+    bool keepSource = false,
     String amountKey = 'amount',
     String currencyKey = 'Currency',
     String dateKey = 'datetime',
@@ -287,6 +290,7 @@ class Converter {
     for (final r in rows) {
       final cur = r[currencyKey];
       if (cur == null || cur.isEmpty || cur == to) continue;
+      if (keepSource && (r['Original Amount'] ?? '').isNotEmpty) continue; // already converted
       (groups[cur] ??= []).add(r);
     }
     var failed = 0;
@@ -311,7 +315,7 @@ class Converter {
         }
         r['Original Amount'] = '${e.key} ${v.toStringAsFixed(2)}';
         r[amountKey] = (v * rate).toStringAsFixed(2);
-        r[currencyKey] = to;
+        if (!keepSource) r[currencyKey] = to;
       }
     }
     return failed;

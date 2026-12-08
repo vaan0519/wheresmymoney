@@ -413,6 +413,7 @@ class TransactionParser {
       "Acc No": accountNumber ?? "N/A",
       "Avl Bal": balance ?? "N/A",
       "Currency": currency,
+      "_sms": body,
     };
 
     if (transactionType != null && amount != null) {
