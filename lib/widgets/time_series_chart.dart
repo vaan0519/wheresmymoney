@@ -977,6 +977,15 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   /// whole periods (a week is Monday–Sunday, like the chart). It used to jump to the same
   /// weekday a week away and skip weeks with no transaction on that exact day, so bars
   /// seen in 1M went missing in 7D/1D.
+  /// End (exclusive) of the period that starts at [start].
+  DateTime _periodEnd(DateTime start) => switch (_selectedPeriod) {
+        '1D' => DateTime(start.year, start.month, start.day + 1),
+        '7D' => DateTime(start.year, start.month, start.day + 7),
+        '1M' => DateTime(start.year, start.month + 1, 1),
+        '1Y' => DateTime(start.year + 1, 1, 1),
+        _ => DateTime(start.year + 5, 1, 1),
+      };
+
   void _navigate(int step) {
     if (_dates.isEmpty) return;
     var start = _getAggregationParams(_selectedPeriod, _dates[_currentIndex]).startDate;
