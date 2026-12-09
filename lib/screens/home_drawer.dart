@@ -76,12 +76,6 @@ class HomeDrawer extends StatelessWidget {
         SliverToBoxAdapter(child: SizedBox(height: MediaQuery.of(context).padding.top + Gap.m)),
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(Gap.page + 4, 0, Gap.page, Gap.m),
-            child: Text("Where's My Money", style: TS.title2),
-          ),
-        ),
-        SliverToBoxAdapter(
-          child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(R.card),

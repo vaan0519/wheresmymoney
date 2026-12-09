@@ -620,7 +620,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             return DateTime(
                 startDate.year, startDate.month, startDate.day, i * interval);
           case 'daily':
-            return startDate.add(Duration(days: i * interval));
+            // By calendar day, not 24-hour steps: across a summer-time change those
+            // landed at 23:00/01:00 and that day's transactions had no bar.
+            return DateTime(startDate.year, startDate.month, startDate.day + i * interval);
           case 'monthly':
             int year =
                 startDate.year + ((startDate.month + i * interval - 1) ~/ 12);
@@ -971,51 +973,30 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   }
 
   // For left and right arrow buttons
+  /// The period before/after the shown one ([step] -1/+1) that has transactions, by
+  /// whole periods (a week is Monday–Sunday, like the chart). It used to jump to the same
+  /// weekday a week away and skip weeks with no transaction on that exact day, so bars
+  /// seen in 1M went missing in 7D/1D.
   void _navigate(int step) {
-    DateTime currentDate = _dates[_currentIndex];
-    DateTime targetDate =
-    _calculateInitialTargetDate(currentDate, step, _selectedPeriod);
-    int targetIndex = -1;
-    while (true) {
-      targetIndex = _dates
-          .indexWhere((date) => _isMatching(date, targetDate, _selectedPeriod));
+    if (_dates.isEmpty) return;
+    var start = _getAggregationParams(_selectedPeriod, _dates[_currentIndex]).startDate;
+    DateTime move(DateTime d) => switch (_selectedPeriod) {
+          '1D' => DateTime(d.year, d.month, d.day + step),
+          '7D' => DateTime(d.year, d.month, d.day + 7 * step),
+          '1M' => DateTime(d.year, d.month + step, 1),
+          '1Y' => DateTime(d.year + step, 1, 1),
+          _ => DateTime(d.year + 5 * step, 1, 1),
+        };
+    var targetIndex = -1;
+    for (var guard = 0; guard < 5000; guard++) {
+      start = move(start);
+      final end = _periodEnd(start);
+      if (step < 0 && end.isBefore(_dates.first) || step > 0 && start.isAfter(_dates.last)) break;
+      targetIndex = _dates.indexWhere((d) => !d.isBefore(start) && d.isBefore(end));
       if (targetIndex != -1) break;
-      switch (_selectedPeriod) {
-        case '1D':
-          targetDate = targetDate.add(Duration(days: step));
-          break;
-        case '7D':
-          targetDate = targetDate.add(Duration(days: step * 7));
-          break;
-        case '1M':
-          int newMonth = targetDate.month + step;
-          int newYear = targetDate.year;
-          while (newMonth > 12) {
-            newYear++;
-            newMonth -= 12;
-          }
-          while (newMonth < 1) {
-            newYear--;
-            newMonth += 12;
-          }
-          targetDate = DateTime(newYear, newMonth, 1);
-          break;
-        case '1Y':
-          targetDate = DateTime(targetDate.year + step, 1, 1);
-          break;
-        case '5Y':
-          targetDate = DateTime(targetDate.year + step * 5, 1, 1);
-          break;
-        default:
-          break;
-      }
-      if (targetDate.isBefore(_dates.first) || targetDate.isAfter(_dates.last)) {
-        break;
-      }
     }
-    if (targetIndex == -1) {
-      targetIndex = step < 0 ? 0 : _dates.length - 1;
-    }
+    if (targetIndex == -1) return; // nothing further that way
+    haptic();
     setState(() {
       _currentIndex = targetIndex;
       _updateDisplayData();
