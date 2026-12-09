@@ -69,7 +69,8 @@ bool isPureDate(String input) {
   if (trimmed == "-" || trimmed == "–" || isNumeric(input)) return false;
 
   List<RegExp> dateRegexes = [
-    RegExp(r'^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$'),
+    RegExp(r'^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$'), // also 31.12.2024 (German banks)
+    RegExp(r'^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}'),
     RegExp(r'^\d{4}-\d{2}-\d{2}$'),
     // BSE India CSV format date
     RegExp(r'^\d{1,2}-[A-Z][a-z]{2}-\d{2}$'), // For "3-Jan-25"
@@ -126,13 +127,25 @@ DateTime? parseCustomDate(String dateString) {
     'd-MMM-yy',
     'd-MMMM-yyyy',
   ];
+  final s = dateString.trim();
+  // ISO-like ("2024-01-02", "2024-01-02 13:05", "2024-01-02T13:05:00Z"): what AI and
+  // this app write. Without this, "yyyy-MM-dd HH:mm" rows were all dropped (empty chart).
+  if (RegExp(r'^\d{4}-\d{2}-\d{2}([ T]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$').hasMatch(s)) {
+    final d = DateTime.tryParse(s);
+    if (d != null) return d.isUtc ? d.toLocal() : d;
+  }
   for (String fmt in formats) {
     try {
-      return DateFormat(fmt).parseStrict(dateString);
+      return DateFormat(fmt).parseStrict(s);
+    } catch (_) {}
+  }
+  for (final fmt in const ['yyyy-MM-dd HH:mm', 'dd/MM/yyyy HH:mm', 'dd.MM.yyyy', 'dd.MM.yy', 'dd.MM.yyyy HH:mm', 'd MMM yyyy', 'd MMM yyyy, HH:mm', 'MMM d, yyyy']) {
+    try {
+      return DateFormat(fmt).parseStrict(s);
     } catch (_) {}
   }
   try {
-    return DateTime.parse(dateString.replaceAll('-', '/'));
+    return DateTime.parse(s.replaceAll('-', '/'));
   } catch (_) {}
   return null;
 }

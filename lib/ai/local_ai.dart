@@ -27,11 +27,23 @@ class LocalAi {
     CancelToken? cancel,
   }) async {
     await init();
-    var b = FlutterEdgeAi.installModel(modelType: type, fileType: ModelFileType.litertlm)
-        .fromNetwork(url, foreground: true)
-        .withProgress((p) => onProgress?.call(p));
-    if (cancel != null) b = b.withCancelToken(cancel);
-    await b.install();
+    Future<void> run(bool foreground) async {
+      var b = FlutterEdgeAi.installModel(modelType: type, fileType: ModelFileType.litertlm)
+          .fromNetwork(url, foreground: foreground)
+          .withProgress((p) => onProgress?.call(p));
+      if (cancel != null) b = b.withCancelToken(cancel);
+      await b.install();
+    }
+
+    try {
+      await run(true);
+    } on DownloadCancelledException {
+      rethrow;
+    } catch (_) {
+      // The background (notification) download can be refused by the phone (notifications
+      // or background work not allowed): download inside the app instead.
+      await run(false);
+    }
   }
 
   /// Uses a model file the user picked (e.g. downloaded on a computer).

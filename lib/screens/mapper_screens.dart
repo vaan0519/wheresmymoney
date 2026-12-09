@@ -129,6 +129,11 @@ String? _validateAndModifyTransactionCSVWorker(Map<String, dynamic> params) {
   newHeaders[merchantIndex] = "Merchant";
   if (currencyIndex >= 0) newHeaders[currencyIndex] = "Source Currency";
   if (fromSign) newHeaders.add("type");
+  // A currency column from the file keeps its cells under another name; "Currency" is the
+  // checked ISO code added here (two "Currency" columns broke the chart).
+  for (var h = 0; h < newHeaders.length; h++) {
+    if (newHeaders[h].toString().trim().toLowerCase() == 'currency') newHeaders[h] = 'Currency (file)';
+  }
   newHeaders.add("Currency");
   final out = <List<dynamic>>[newHeaders];
   for (var i = 0; i < dataRows.length; i++) {
@@ -197,6 +202,11 @@ String? _validateAndModifyStatementCSVWorker(Map<String, dynamic> params) {
       (h) => h.toString().toLowerCase().contains('date') || h.toString().toLowerCase().contains('time'));
   if (dtIndex >= 0) {
     origHeader[dtIndex] = "datetime";
+  }
+  // A currency column from the file keeps its cells under another name; "Currency" is the
+  // checked ISO code added here (two "Currency" columns broke the chart).
+  for (var h = 0; h < origHeader.length; h++) {
+    if (origHeader[h].toString().trim().toLowerCase() == 'currency') origHeader[h] = 'Currency (file)';
   }
   origHeader.add("Currency");
 
