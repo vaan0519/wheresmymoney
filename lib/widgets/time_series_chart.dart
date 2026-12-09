@@ -1994,11 +1994,12 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     final origCol = (widget.data['Original Amount'] ?? const []).map((e) => '${e ?? ''}').toList();
     final catCol = (_lastData['Category'] ?? const []).map((e) => '$e').toList();
     final found = <String>{};
+    var anyConverted = false;
     _inCurrency = List.filled(n, true);
     _visible = List.filled(n, true);
     _rowCategory = List.filled(n, 'Uncategorised');
     for (var i = 0; i < n; i++) {
-      var src = i < curCol.length && curCol[i].isNotEmpty && curCol[i] != 'N/A' && curCol[i] != 'NA' ? curCol[i] : app;
+      var src = i < curCol.length ? _code(curCol[i], app) : app;
       double? own = _values[i]; // amount in the source currency
       double? converted = _values[i]; // amount in the app currency (null: no rate)
       final orig = i < origCol.length ? origCol[i].trim() : '';
@@ -2007,9 +2008,12 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         if (code != null) src = code; // older imports kept the source only here
         own = v ?? own;
       } else if (src != app) {
-        converted = null; // never converted (no rate when imported)
+        // Not converted when imported (no internet then): use the last known rate if there is one.
+        final r = Rates.cached(src, app);
+        converted = r == null ? null : _values[i] * r;
       }
       found.add(src);
+      if (converted != null) anyConverted = true;
       var cat = i < catCol.length ? catCol[i] : 'N/A';
       if (cat == 'N/A' || cat == 'NA' || cat == 'null' || cat.isEmpty) cat = 'Uncategorised';
       _rowCategory[i] = cat;
@@ -2026,11 +2030,35 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     ];
     if (_currencyFilter != null && !_currencies.contains(_currencyFilter)) {
       _currencyFilter = null;
+      _values = List<double>.from(widget.data['values'] as List);
       _applyFilters();
       return;
     }
+    // Nothing could be converted (no rates yet): show the chart in its own currency
+    // instead of an empty chart.
+    if (!stock && _currencyFilter == null && !anyConverted && n > 0 && found.isNotEmpty) {
+      final counts = <String, int>{};
+      for (var i = 0; i < n && i < curCol.length; i++) {
+        final c = _code(curCol[i], app);
+        counts[c] = (counts[c] ?? 0) + 1;
+      }
+      if (counts.isNotEmpty) {
+        _currencyFilter = (counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value))).first.key;
+        _values = List<double>.from(widget.data['values'] as List);
+        _applyFilters();
+        return;
+      }
+    }
     final c = currencyByCode(_currencyFilter);
     _chartSymbol = _currencyFilter == null || c == null || c.symbols.isEmpty ? '' : c.symbols.first;
+  }
+
+  /// A currency cell ("INR", "inr", "₹", "Rs.") → ISO code; empty or unknown → [app].
+  static String _code(String cell, String app) {
+    final c = cell.trim();
+    if (c.isEmpty || c == 'N/A' || c == 'NA') return app;
+    if (currencyByCode(c.toUpperCase()) != null) return c.toUpperCase();
+    return currencyInText(c, app) ?? app;
   }
 
   /// Shows only one currency's transactions (in that currency), or all of them converted.

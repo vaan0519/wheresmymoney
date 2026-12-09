@@ -293,6 +293,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
     required List<dynamic> headers,
     required List<double> values,
     required Function clearChartData,
+    bool quiet = false,
   }) {
     bool isAscending(List<DateTime> dates) {
       for (int i = 0; i < dates.length - 1; i++) {
@@ -340,7 +341,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
       }
 
       if (reparsedDates.length != values.length) {
-        _snack("Error while correcting dates (count mismatch).");
+        if (!quiet) _snack("Error while correcting dates (count mismatch).");
         clearChartData();
         return false;
       }
@@ -348,7 +349,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
       dates.addAll(reparsedDates);
 
       if (!isAscending(dates)) {
-        _snack("Invalid date format detected (still not ascending).");
+        if (!quiet) _snack("Invalid date format detected (still not ascending).");
         clearChartData();
         return false;
       }
@@ -417,17 +418,32 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
       }
 
       // IMP: Post-processing for the xlsx corner case where 12/01/2025 is read as 1st December instead of 12th January.
-      if (performDatetimeAscendingOrderCheck) {
-        bool datesOk = _tryFixDatesIfNotAscending(
-          dates: dates,
-          rows: rows,
-          datetimeIndex: datetimeIndex,
-          headers: headers,
-          values: values,
-          clearChartData: _clearChart,
-        );
-        if (!datesOk) {
-          return;
+      // Only for files in date order (oldest first) whose day and month were read the wrong
+      // way round. Statements listed newest first, or in any order, are simply sorted below
+      // (this check used to reject them, so no chart appeared).
+      if (performDatetimeAscendingOrderCheck && dates.length > 2) {
+        bool descending = true;
+        for (int i = 0; i < dates.length - 1; i++) {
+          if (dates[i].isBefore(dates[i + 1])) {
+            descending = false;
+            break;
+          }
+        }
+        if (!descending) {
+          final original = List<DateTime>.from(dates);
+          final rowsCopy = [for (final r in rows) List<dynamic>.from(r)];
+          final fixed = _tryFixDatesIfNotAscending(
+            dates: dates,
+            rows: rowsCopy,
+            datetimeIndex: datetimeIndex,
+            headers: headers,
+            values: values,
+            clearChartData: () {},
+            quiet: true,
+          );
+          if (!fixed) dates
+            ..clear()
+            ..addAll(original);
         }
       }
 
