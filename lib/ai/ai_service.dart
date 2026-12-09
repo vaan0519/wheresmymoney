@@ -112,11 +112,13 @@ class AiService extends ChangeNotifier {
     notifyListeners();
 
     // The plugin restores the active model at start; re-activate quietly in case it didn't (no re-download).
-    if (localState == LocalState.ready) {
+    // Not after it closed the app (it's loaded when the user asks instead), and never as a
+    // background (notification) download at start, which some phones refuse by closing the app.
+    if (localState == LocalState.ready && !LocalAi.suspect) {
       try {
         final m = LocalModels.byId(readyId);
         if (m?.url != null) {
-          await LocalAi.installFromNetwork(m!.url!, type: m.modelType);
+          await LocalAi.installFromNetwork(m!.url!, type: m.modelType, foreground: false);
         } else if (readyPath != null) {
           await LocalAi.installFromFile(readyPath!, type: _type(readyType));
         }

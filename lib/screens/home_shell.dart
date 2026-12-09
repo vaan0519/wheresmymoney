@@ -12,6 +12,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../ai/ai_service.dart';
 import '../ai/ai_tools.dart';
 import '../ai/app_control.dart';
+import '../error_reporter.dart';
 import '../data/stores.dart';
 import '../import/file_reader.dart';
 import '../ai/rag/ledger.dart';
@@ -109,8 +110,8 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
     });
     try {
       await task();
-    } catch (e) {
-      scaffoldMessengerKey.currentState?.showSnackBar(SnackBar(content: Text("Something went wrong: $e")));
+    } catch (e, st) {
+      ErrorReporter.report(e, st, label?.replaceAll('…', '') ?? 'Something went wrong');
     } finally {
       if (mounted) setState(() => _busy = false);
     }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_edge_ai/flutter_edge_ai.dart';
+import 'package:get_storage/get_storage.dart';
 import 'package:flutter_edge_ai_litertlm/flutter_edge_ai_litertlm.dart';
 
 /// Thin wrapper around flutter_edge_ai (formerly flutter_gemma), LiteRT-LM engine.
@@ -8,7 +9,44 @@ class LocalAi {
   static bool _initialized = false;
   static Future<void>? _lock;
 
+  // A crash inside the native model can't be caught in Dart: it closes the app. So a mark
+  // is saved before each native step and removed after it; finding it at the next start
+  // means that step closed the app, and the model is paused until it works again.
+  static const _markKey = 'local_native_step';
+
+  /// What the model was doing when it closed the app last time (null: it didn't).
+  static String? lastCrash;
+
+  /// True after a crash, until a run on the model succeeds (then background AI may use it again).
+  static bool get suspect => GetStorage().read('local_suspect') == true;
+
+  static Future<void> checkLastRun() async {
+    final box = GetStorage();
+    final step = box.read(_markKey);
+    if (step is String) {
+      lastCrash = step;
+      await box.write('local_suspect', true);
+      await box.remove(_markKey);
+    }
+  }
+
+  static Future<T> _native<T>(String step, Future<T> Function() f) async {
+    final box = GetStorage();
+    await box.write(_markKey, step); // awaited: on disk before the native call
+    try {
+      final r = await f();
+      return r;
+    } finally {
+      await box.remove(_markKey);
+    }
+  }
+
   static Future<void> init() async {
+    if (_initialized) return;
+    await _native('starting', _init);
+  }
+
+  static Future<void> _init() async {
     if (_initialized) return;
     // Chat models and the on-device embedding model (local RAG) both run on LiteRT-LM.
     await FlutterEdgeAi.initialize(
@@ -25,6 +63,7 @@ class LocalAi {
     required ModelType type,
     void Function(int percent)? onProgress,
     CancelToken? cancel,
+    bool foreground = true,
   }) async {
     await init();
     Future<void> run(bool foreground) async {
@@ -35,6 +74,7 @@ class LocalAi {
       await b.install();
     }
 
+    if (!foreground) return _native('getting ready', () => run(false));
     try {
       await run(true);
     } on DownloadCancelledException {
@@ -66,19 +106,23 @@ class LocalAi {
     _lock = done.future;
     try {
       await init();
-      final model = await FlutterEdgeAi.getActiveModel(maxTokens: maxTokens);
-      final session = await model.createSession();
-      try {
-        await session.addQueryChunk(Message.text(text: prompt, isUser: true));
-        final buf = StringBuffer();
-        await for (final token in session.getResponseAsync()) {
-          buf.write(token);
-          onPartial?.call(stripThinking(buf.toString()));
+      final out = await _native('answering', () async {
+        final model = await FlutterEdgeAi.getActiveModel(maxTokens: maxTokens);
+        final session = await model.createSession();
+        try {
+          await session.addQueryChunk(Message.text(text: prompt, isUser: true));
+          final buf = StringBuffer();
+          await for (final token in session.getResponseAsync()) {
+            buf.write(token);
+            onPartial?.call(stripThinking(buf.toString()));
+          }
+          return stripThinking(buf.toString()).trim();
+        } finally {
+          await session.close();
         }
-        return stripThinking(buf.toString()).trim();
-      } finally {
-        await session.close();
-      }
+      });
+      if (suspect) await GetStorage().remove('local_suspect'); // works again
+      return out;
     } finally {
       _lock = null;
       done.complete();

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:get_storage/get_storage.dart';
 import 'package:intl/intl.dart';
 
+import 'local_ai.dart';
 import 'ai_service.dart';
 import 'gemini_ai.dart';
 
@@ -16,7 +17,9 @@ class AiTools {
   static bool get assist => _box.read('ai_assist') ?? true;
   static Future<void> setAssist(bool v) => _box.write('ai_assist', v);
 
-  static bool get available => ai.isReady && assist;
+  /// Automatic AI (categories, SMS, column mapping). Not on an on-device model that closed
+  /// the app last time, until it has worked again.
+  static bool get available => ai.isReady && assist && (ai.usesCloud || !LocalAi.suspect);
 
   /// The first JSON object or array in a model reply (models sometimes add text or ``` fences).
   static dynamic _json(String text) {
