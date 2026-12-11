@@ -1664,11 +1664,13 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
               child: EmptyState(
                 icon: CupertinoIcons.chart_pie_fill,
                 title: 'See where your money goes',
-                message: 'Import your bank SMS or a statement file. Everything stays on your phone.',
+                message: 'Tell AI what to do, or import a statement file or your bank SMS.',
                 actions: [
-                  PrimaryButton('Import From SMS', icon: CupertinoIcons.chat_bubble_text_fill, onPressed: _handleImportFromSMS),
+                  PrimaryButton('Tell AI What to Do', icon: CupertinoIcons.wand_stars, onPressed: () => _openAsk(focus: true)),
                   PrimaryButton('Import from File',
                       icon: CupertinoIcons.doc_text_fill, filled: false, onPressed: () => _handleImportFile()),
+                  PrimaryButton('Import from SMS',
+                      icon: CupertinoIcons.chat_bubble_text_fill, filled: false, onPressed: _handleImportFromSMS),
                   PrimaryButton('More Options',
                       icon: CupertinoIcons.line_horizontal_3, filled: false, onPressed: () => _scaffoldKey.currentState?.openDrawer()),
                 ],

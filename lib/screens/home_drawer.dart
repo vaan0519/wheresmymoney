@@ -62,7 +62,7 @@ class HomeDrawer extends StatelessWidget {
       onTap: onTellAi,
     );
 
-    final imports = [file, sms, tell];
+    final imports = [tell, file, sms];
 
     final width = MediaQuery.of(context).size.width;
     return Drawer(
