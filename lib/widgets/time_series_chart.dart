@@ -989,7 +989,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     }
     await Future<void>.delayed(const Duration(milliseconds: 700));
     if (!mounted || OnboardingWalkthrough.isShowing || ModalRoute.of(context)?.isCurrent != true) return;
-    await OnboardingWalkthrough.show(context, tour: 'chart', accent: T.tint, steps: const [
+    await OnboardingWalkthrough.show(context, tour: 'chart', accent: T.tint, steps: [
       WalkthroughStep(
         targetKey: TourKeys.chart,
         icon: CupertinoIcons.chart_bar_fill,

@@ -108,7 +108,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
     if (!force && OnboardingWalkthrough.hasCompleted('start')) return;
     await Future<void>.delayed(const Duration(milliseconds: 600));
     if (!mounted || OnboardingWalkthrough.isShowing || ModalRoute.of(context)?.isCurrent != true) return;
-    await OnboardingWalkthrough.show(context, tour: 'start', accent: T.tint, steps: const [
+    await OnboardingWalkthrough.show(context, tour: 'start', accent: T.tint, steps: [
       WalkthroughStep(
         icon: CupertinoIcons.money_dollar_circle_fill,
         title: "Welcome to Where's My Money 👋",
