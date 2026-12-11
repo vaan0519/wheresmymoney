@@ -13,6 +13,7 @@ import '../ai/ai_service.dart';
 import '../ai/ai_tools.dart';
 import '../ai/app_control.dart';
 import '../error_reporter.dart';
+import '../ui/tour.dart';
 import '../data/stores.dart';
 import '../import/file_reader.dart';
 import '../ai/rag/ledger.dart';
@@ -95,7 +96,60 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
       savedCsvs = storedCsvs.map((key, value) => MapEntry(key, value.toString()));
     }
 
-    WidgetsBinding.instance.addPostFrameCallback((_) => _withBusy(_loadLastState, label: 'Opening…'));
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _withBusy(_loadLastState, label: 'Opening…');
+      _maybeStartTour();
+    });
+  }
+
+  /// The first-run tour of the start screen (Settings → Show App Tour shows it again).
+  /// A chart's own controls get their tour from the chart the first time one opens.
+  Future<void> _maybeStartTour({bool force = false}) async {
+    if (!force && OnboardingWalkthrough.hasCompleted('start')) return;
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    if (!mounted || OnboardingWalkthrough.isShowing || ModalRoute.of(context)?.isCurrent != true) return;
+    await OnboardingWalkthrough.show(context, tour: 'start', accent: T.tint, steps: const [
+      WalkthroughStep(
+        icon: CupertinoIcons.money_dollar_circle_fill,
+        title: "Welcome to Where's My Money 👋",
+        body: 'See where every euro, rupee or dollar goes: charts of your spending, sorted into categories, '
+            'with AI that does the boring parts. A quick tour?',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.tellAi,
+        icon: CupertinoIcons.wand_stars,
+        title: 'Just tell AI',
+        body: 'Type what you want: "import my bank SMS", "add 12.50 lunch at Rewe", or attach a PDF statement '
+            'or a link. AI builds or changes the chart; you confirm every change.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.importFile,
+        icon: CupertinoIcons.doc_text_fill,
+        title: 'Import any statement',
+        body: 'PDF, CSV or Excel from your bank, card or broker. AI finds the transactions and the columns for you.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.importSms,
+        icon: CupertinoIcons.chat_bubble_text_fill,
+        title: 'Or read your bank SMS',
+        body: 'Pick your accounts and cards; every payment becomes a transaction, in any currency. New SMS keep it up to date.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.askAi,
+        icon: CupertinoIcons.sparkles,
+        circular: true,
+        title: 'Ask AI anything',
+        body: '"How much did I spend on food this month?" Totals are worked out exactly from your transactions. '
+            'On-device AI keeps everything on your phone.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.menu,
+        icon: CupertinoIcons.line_horizontal_3,
+        circular: true,
+        title: 'Everything else is here',
+        body: 'Imports, your saved charts and Settings (currency, app lock, AI keys or on-device models).',
+      ),
+    ]);
   }
 
   // ---------------------------------------------------------------------------
@@ -1610,6 +1664,12 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
       .then((_) {
         // AI may have just been set up or "Let AI fill gaps" turned on.
         if (mounted) _aiCategorize();
+        // "Show App Tour" in Settings: show the tours again here.
+        if (mounted && !OnboardingWalkthrough.hasCompleted('start')) {
+          _maybeStartTour().then((_) {
+            if (mounted) setState(_chartChanged); // a fresh chart runs its own tour again
+          });
+        }
       });
 
   /// Closes the side menu, then runs [action] (the menu's items).
@@ -1636,14 +1696,17 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
         backgroundColor: T.bar,
         border: Border(bottom: BorderSide(color: T.separator.withValues(alpha: 0.6), width: 0.5)),
         padding: const EdgeInsetsDirectional.only(start: 4, end: 8),
-        leading: NavIconButton(
-          icon: CupertinoIcons.line_horizontal_3,
-          tooltip: 'Menu',
-          onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+        leading: tourTarget(
+          TourKeys.menu,
+          NavIconButton(
+            icon: CupertinoIcons.line_horizontal_3,
+            tooltip: 'Menu',
+            onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+          ),
         ),
         middle: Text(appBarTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-          NavIconButton(icon: CupertinoIcons.sparkles, tooltip: 'Ask AI', onPressed: _openAsk),
+          tourTarget(TourKeys.askAi, NavIconButton(icon: CupertinoIcons.sparkles, tooltip: 'Ask AI', onPressed: _openAsk)),
         ]),
       ),
       drawer: HomeDrawer(
@@ -1666,11 +1729,16 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
                 title: 'See where your money goes',
                 message: 'Tell AI what to do, or import a statement file or your bank SMS.',
                 actions: [
-                  PrimaryButton('Tell AI What to Do', icon: CupertinoIcons.wand_stars, onPressed: () => _openAsk(focus: true)),
-                  PrimaryButton('Import from File',
-                      icon: CupertinoIcons.doc_text_fill, filled: false, onPressed: () => _handleImportFile()),
-                  PrimaryButton('Import from SMS',
-                      icon: CupertinoIcons.chat_bubble_text_fill, filled: false, onPressed: _handleImportFromSMS),
+                  tourTarget(TourKeys.tellAi,
+                      PrimaryButton('Tell AI What to Do', icon: CupertinoIcons.wand_stars, onPressed: () => _openAsk(focus: true))),
+                  tourTarget(
+                      TourKeys.importFile,
+                      PrimaryButton('Import from File',
+                          icon: CupertinoIcons.doc_text_fill, filled: false, onPressed: () => _handleImportFile())),
+                  tourTarget(
+                      TourKeys.importSms,
+                      PrimaryButton('Import from SMS',
+                          icon: CupertinoIcons.chat_bubble_text_fill, filled: false, onPressed: _handleImportFromSMS)),
                   PrimaryButton('More Options',
                       icon: CupertinoIcons.line_horizontal_3, filled: false, onPressed: () => _scaffoldKey.currentState?.openDrawer()),
                 ],

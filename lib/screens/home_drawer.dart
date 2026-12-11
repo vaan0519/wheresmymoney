@@ -4,10 +4,9 @@ import 'package:flutter/material.dart';
 import '../globals.dart';
 import '../theme.dart';
 import '../ui/ios.dart';
-import 'howto_screen.dart';
 
 /// The side menu (as in the original app): import (file, SMS, tell AI), create,
-/// saved charts, Settings and How To.
+/// saved charts and Settings.
 class HomeDrawer extends StatelessWidget {
   final List<String> savedCharts;
   final String? openChart;
@@ -151,17 +150,6 @@ class HomeDrawer extends StatelessWidget {
                 subtitle: 'Currency, App Lock, appearance, AI',
                 chevron: true,
                 onTap: onSettings,
-              ),
-              Tile(
-                icon: CupertinoIcons.question_circle_fill,
-                iconColor: T.gray,
-                title: 'How To',
-                chevron: true,
-                onTap: () {
-                  final nav = Navigator.of(context);
-                  nav.pop();
-                  nav.push(MaterialPageRoute(builder: (_) => const HowToScreen()));
-                },
               ),
             ],
           ),

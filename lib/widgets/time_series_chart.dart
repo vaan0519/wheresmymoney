@@ -9,6 +9,7 @@ import '../data/categories.dart';
 import '../ai/rag/ledger.dart';
 import '../data/stores.dart';
 import '../theme.dart';
+import '../ui/tour.dart';
 import '../ui/ios.dart';
 
 // Storage helpers used to live in this file; other files still import them from here.
@@ -380,6 +381,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     super.initState();
 
     _selectedSummaryMode = widget.summaryMode;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeStartChartTour());
     Future<void>.delayed(const Duration(milliseconds: 700), () => _animate = true);
 
     // Ads are initialised once in main() (not on every chart load).
@@ -977,6 +979,77 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   /// whole periods (a week is Monday–Sunday, like the chart). It used to jump to the same
   /// weekday a week away and skip weeks with no transaction on that exact day, so bars
   /// seen in 1M went missing in 7D/1D.
+  /// The first time a chart opens: a short tour of its controls.
+  Future<void> _maybeStartChartTour() async {
+    if (OnboardingWalkthrough.hasCompleted('chart') || _dates.isEmpty) return;
+    // After the start-screen tour (if it's showing) and once the chart is drawn.
+    for (var i = 0; i < 40 && (OnboardingWalkthrough.isShowing || !OnboardingWalkthrough.hasCompleted('start')); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (!mounted) return;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    if (!mounted || OnboardingWalkthrough.isShowing || ModalRoute.of(context)?.isCurrent != true) return;
+    await OnboardingWalkthrough.show(context, tour: 'chart', accent: T.tint, steps: const [
+      WalkthroughStep(
+        targetKey: TourKeys.chart,
+        icon: CupertinoIcons.chart_bar_fill,
+        title: 'Your money, as a chart',
+        body: 'Each bar is an hour, day or month. Tap or drag across it to see every transaction with its time.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.periods,
+        icon: CupertinoIcons.calendar,
+        title: 'Zoom in or out',
+        body: 'A day, a week, a month, a year or five. The ‹ › arrows below move to the previous or next one.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.chartTitle,
+        icon: CupertinoIcons.calendar_today,
+        title: 'Jump to any date',
+        body: 'Tap the date to pick a day straight away.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.views,
+        icon: CupertinoIcons.chart_pie_fill,
+        title: 'Bars, pie or list',
+        body: 'The pie shows where the money went by category; the list shows every transaction.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.categories,
+        icon: CupertinoIcons.tag_fill,
+        title: 'Filter by category',
+        body: 'Tap Food, Shopping… to see only that, in every view. AI sorts new merchants for you.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.tiles,
+        icon: CupertinoIcons.arrow_up_arrow_down_circle_fill,
+        title: 'Money out and money in',
+        body: 'Totals and averages for the period. Tap a tile to show or hide it in the chart.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.currency,
+        icon: CupertinoIcons.globe,
+        circular: true,
+        title: 'Several currencies?',
+        body: 'Everything is converted to your currency. Tap here to see just one currency\'s transactions.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.chartMenu,
+        icon: CupertinoIcons.ellipsis_circle,
+        circular: true,
+        title: 'Change anything',
+        body: 'Add a transaction or category, auto-categorise with AI, see recurring payments, save or export.',
+      ),
+      WalkthroughStep(
+        targetKey: TourKeys.askAi,
+        icon: CupertinoIcons.sparkles,
+        circular: true,
+        title: 'Or just ask',
+        body: '"Where can I save money?" or "Put Netflix under Leisure". AI answers from your data and makes changes you approve.',
+      ),
+    ]);
+  }
+
   /// End (exclusive) of the period that starts at [start].
   DateTime _periodEnd(DateTime start) => switch (_selectedPeriod) {
         '1D' => DateTime(start.year, start.month, start.day + 1),
@@ -2509,6 +2582,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                 child: Row(children: [
                   Expanded(
                     child: GestureDetector(
+                      key: TourKeys.chartTitle,
                       behavior: HitTestBehavior.opaque,
                       onTap: _handleOpenDatePicker,
                       child: Row(children: [
@@ -2529,6 +2603,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                     Padding(
                       padding: const EdgeInsets.only(left: 6),
                       child: Pressable(
+                        key: TourKeys.currency,
                         onTap: _pickCurrencyFilter,
                         child: Container(
                           width: 30,
@@ -2551,12 +2626,14 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                         ),
                       ),
                     ),
-                  NavIconButton(icon: CupertinoIcons.ellipsis_circle, tooltip: 'Edit chart', onPressed: _openEditMenu),
+                  tourTarget(TourKeys.chartMenu,
+                      NavIconButton(icon: CupertinoIcons.ellipsis_circle, tooltip: 'Edit chart', onPressed: _openEditMenu)),
                 ]),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
                 child: SizedBox(
+                  key: TourKeys.periods,
                   width: double.infinity,
                   child: Segmented<String>(
                     value: _selectedPeriod,
@@ -2566,7 +2643,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                 ),
               ),
               Expanded(
-                child: AnimatedSwitcher(
+                child: tourTarget(TourKeys.chart, AnimatedSwitcher(
                   duration: const Duration(milliseconds: 200),
                   child: KeyedSubtree(
                     key: ValueKey(_selectedChartView),
@@ -2578,9 +2655,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                             ? _pieView()
                             : _listView(),
                   ),
-                ),
+                )),
               ),
-              _categoryTiles(),
+              tourTarget(TourKeys.categories, _categoryTiles()),
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
                 child: Row(
@@ -2588,6 +2665,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                     NavIconButton(icon: CupertinoIcons.chevron_left_circle_fill, tooltip: 'Previous', onPressed: canBack ? () => _navigate(-1) : null),
                     const Spacer(),
                     SizedBox(
+                      key: TourKeys.views,
                       width: _selectedSummaryMode == "Stock" ? 120 : 168,
                       child: PillSegmented<String>(
                         value: _selectedSummaryMode == "Stock" && _selectedChartView == 'Pie' ? 'Line' : _selectedChartView,
@@ -2604,7 +2682,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                   ],
                 ),
               ),
-              _summaryStrip(),
+              tourTarget(TourKeys.tiles, _summaryStrip()),
             ],
           ),
         ),

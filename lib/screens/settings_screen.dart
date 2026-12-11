@@ -10,7 +10,7 @@ import '../theme.dart';
 import '../ui/ios.dart';
 import 'ai_settings_screen.dart';
 import 'currency_picker.dart';
-import 'howto_screen.dart';
+import '../ui/tour.dart';
 
 /// The Settings tab.
 class SettingsView extends StatefulWidget {
@@ -164,17 +164,22 @@ class _SettingsViewState extends State<SettingsView> {
                 "Ask AI sends data only when you choose an API key, and only the transactions a question needs.",
             children: [
               Tile(
-                icon: CupertinoIcons.question_circle_fill,
+                icon: CupertinoIcons.hand_point_right_fill,
                 iconColor: T.tint,
-                title: 'How To',
+                title: 'Show App Tour',
+                subtitle: 'The quick tour of the app and its charts',
                 chevron: true,
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HowToScreen())),
+                onTap: () async {
+                  await OnboardingWalkthrough.reset();
+                  if (!context.mounted) return;
+                  Navigator.of(context).popUntil((r) => r.isFirst); // the tour runs on the home screen
+                },
               ),
               Tile(
                 icon: CupertinoIcons.bell_fill,
                 iconColor: T.red,
                 title: 'Daily Summary',
-                subtitle: "A notification at 7:30 PM with today's and yesterday's spending (from SMS)",
+                subtitle: 'A friendly nudge at lunch (12:30) and a recap after dinner (20:15), with your spending from SMS',
                 subtitleLines: 3,
               ),
             ],

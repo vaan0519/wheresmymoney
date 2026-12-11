@@ -83,7 +83,7 @@ Future<void> _main() async {
 Future<void> _startServices() async {
   await _step('AI', ai.load);
   await _step('notifications', initializeNotifications);
-  await _step('daily summary', initializeBackgroundService); // daily 7:30 PM summary
+  await _step('daily summary', initializeBackgroundService); // nudges at 12:30 and 20:15
   await _step('permissions', _askPermissions);
 }
 
