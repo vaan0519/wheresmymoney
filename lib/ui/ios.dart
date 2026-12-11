@@ -841,27 +841,106 @@ class Glass extends StatelessWidget {
 }
 
 /// A full-screen "working…" cover with a spinner.
-class BusyOverlay extends StatelessWidget {
+/// Full-screen "working" card. AI work (labels starting with ✨) gets a glowing,
+/// breathing sparkle and a hint that it can take a moment; other work a spinner.
+class BusyOverlay extends StatefulWidget {
   final String? label;
   const BusyOverlay({super.key, this.label});
 
   @override
+  State<BusyOverlay> createState() => _BusyOverlayState();
+}
+
+class _BusyOverlayState extends State<BusyOverlay> with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final raw = (widget.label ?? 'Loading…').trim();
+    final isAi = raw.startsWith('✨');
+    final text = raw.replaceFirst('✨', '').trim();
+    // "… 3/7" at the end → a progress bar.
+    final m = RegExp(r'(\d+)/(\d+)$').firstMatch(text);
+    final progress = m == null ? null : int.parse(m.group(1)!) / int.parse(m.group(2)!).clamp(1, 1 << 30);
+    final title = m == null ? text : text.substring(0, m.start).trim();
     return Positioned.fill(
       child: AbsorbPointer(
-        child: Container(
-          color: Colors.black.withValues(alpha: 0.18),
-          alignment: Alignment.center,
-          child: Glass(
-            radius: BorderRadius.circular(18),
-            child: SizedBox(
-              width: 120,
-              height: 110,
-              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                const CupertinoActivityIndicator(radius: 14),
-                const SizedBox(height: 12),
-                Text(label ?? 'Loading…', style: TS.footnote.copyWith(color: T.label)),
-              ]),
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: 1),
+          duration: const Duration(milliseconds: 220),
+          builder: (context, t, child) => Opacity(opacity: t, child: child),
+          child: Container(
+            color: Colors.black.withValues(alpha: T.dark ? 0.45 : 0.22),
+            alignment: Alignment.center,
+            child: Glass(
+              radius: BorderRadius.circular(22),
+              child: Container(
+                width: 250,
+                padding: const EdgeInsets.fromLTRB(22, 24, 22, 20),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  if (isAi)
+                    AnimatedBuilder(
+                      animation: _pulse,
+                      builder: (context, _) {
+                        final v = Curves.easeInOut.transform(_pulse.value);
+                        return Container(
+                          width: 56,
+                          height: 56,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: const LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [Color(0xFF7C5CFF), Color(0xFF0A84FF)],
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: const Color(0xFF7C5CFF).withValues(alpha: 0.25 + 0.30 * v),
+                                blurRadius: 12 + 14 * v,
+                                spreadRadius: 1 + 3 * v,
+                              ),
+                            ],
+                          ),
+                          child: Transform.scale(
+                            scale: 0.92 + 0.12 * v,
+                            child: const Icon(CupertinoIcons.sparkles, color: Colors.white, size: 28),
+                          ),
+                        );
+                      },
+                    )
+                  else
+                    const SizedBox(height: 40, child: CupertinoActivityIndicator(radius: 14)),
+                  const SizedBox(height: 16),
+                  Text(title.isEmpty ? 'Working…' : title,
+                      textAlign: TextAlign.center, style: TS.subheadStrong.copyWith(color: T.label, height: 1.3)),
+                  if (isAi) ...[
+                    const SizedBox(height: 4),
+                    Text('AI is on it. This can take a moment.',
+                        textAlign: TextAlign.center, style: TS.footnote.copyWith(color: T.label2)),
+                  ],
+                  if (progress != null) ...[
+                    const SizedBox(height: 14),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(R.pill),
+                      child: LinearProgressIndicator(
+                        value: progress.clamp(0.0, 1.0),
+                        minHeight: 5,
+                        backgroundColor: T.fill,
+                        valueColor: const AlwaysStoppedAnimation(Color(0xFF7C5CFF)),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text('Part ${m!.group(1)} of ${m.group(2)}', style: TS.caption2),
+                  ],
+                ]),
+              ),
             ),
           ),
         ),

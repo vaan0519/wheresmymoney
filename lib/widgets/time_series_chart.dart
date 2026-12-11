@@ -2555,27 +2555,22 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           final stock = _selectedSummaryMode == "Stock";
           final selected = _selectedTypes.contains(type);
           final c = _getColorForType(type);
-          final labels = _getSummaryLabels();
           final name = type.toLowerCase() == "debit" ? "Outflow" : (type.toLowerCase() == "credit" ? "Income" : type);
 
-          Widget stat(String label, String value) => Row(children: [
-                Flexible(
-                  flex: 5,
-                  child: Text(label,
-                      style: TS.caption2.copyWith(fontWeight: FontWeight.w400), maxLines: 1, overflow: TextOverflow.ellipsis),
-                ),
-                const SizedBox(width: 4),
-                Flexible(
-                  flex: 6,
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(value, style: TS.money(TS.caption).copyWith(color: T.label, fontWeight: FontWeight.w600)),
-                    ),
+          // What one bar is, for the small stats ("Top day", "Avg month"…).
+          final unit = switch (_selectedPeriod) { '1D' => 'hour', '1Y' || '5Y' => 'month', _ => 'day' };
+          Widget stat(String label, String value) => Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TS.caption2.copyWith(color: T.label2)),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(value, style: TS.money(TS.footnote).copyWith(color: T.label, fontWeight: FontWeight.w600)),
                   ),
-                ),
-              ]);
+                ]),
+              );
+          final up = change >= 0;
+          final changeColor = up ? T.green : T.red;
 
           return Pressable(
             onTap: () {
@@ -2594,7 +2589,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               width: width,
-              padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
+              padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
               decoration: BoxDecoration(
                 color: selected ? c.withValues(alpha: T.dark ? 0.16 : 0.10) : T.card2,
                 borderRadius: BorderRadius.circular(R.group),
@@ -2616,23 +2611,38 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                           overflow: TextOverflow.ellipsis,
                           style: TS.subheadStrong.copyWith(fontSize: 14, color: selected ? c : T.label2)),
                     ),
+                    if (stock && opening != 0)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: changeColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(R.pill),
+                        ),
+                        child: Text('${up ? '▲' : '▼'} ${percentChange.abs().toStringAsFixed(1)}%',
+                            style: TS.money(TS.caption2).copyWith(color: changeColor, fontWeight: FontWeight.w700)),
+                      ),
                   ]),
                   const Spacer(),
                   FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      stock
-                          ? '${_formatYAxisValue(change, 1)} (${_formatYAxisValue(percentChange, 1)}%)'
-                          : '${_chartSym()}${_formatYAxisValue(sum, 1)}',
-                      style: TS.money(TS.headline).copyWith(fontSize: 17, fontWeight: FontWeight.w700),
+                      stock ? '${_chartSym()}${_formatYAxisValue(closing, 2)}' : '${_chartSym()}${_formatYAxisValue(sum, 1)}',
+                      style: TS.money(TS.title3).copyWith(fontWeight: FontWeight.w700),
                     ),
                   ),
-                  Text(labels[stock ? 'change' : 'total']!.replaceAll(':', ''),
-                      maxLines: 1, overflow: TextOverflow.ellipsis, style: TS.caption2.copyWith(fontWeight: FontWeight.w400)),
-                  const SizedBox(height: 2),
-                  stat(labels[stock ? 'high' : 'max']!.replaceAll(':', ''), stock ? max.toString() : _formatYAxisValue(max, 1)),
-                  stat(labels[stock ? 'low' : 'avg']!.replaceAll(':', ''), stock ? low.toString() : _formatYAxisValue(avg, 1)),
+                  const SizedBox(height: 6),
+                  Row(children: [
+                    if (stock) ...[
+                      stat('High', _formatYAxisValue(max, 2)),
+                      const SizedBox(width: 8),
+                      stat('Low', _formatYAxisValue(low, 2)),
+                    ] else ...[
+                      stat('Top $unit', '${_chartSym()}${_formatYAxisValue(max, 1)}'),
+                      const SizedBox(width: 8),
+                      stat('Avg $unit', '${_chartSym()}${_formatYAxisValue(avg, 1)}'),
+                    ],
+                  ]),
                 ],
               ),
             ),
