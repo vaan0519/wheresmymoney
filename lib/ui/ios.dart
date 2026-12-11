@@ -722,6 +722,74 @@ class PillSegmented<K extends Object> extends StatelessWidget {
   }
 }
 
+/// A settings group that folds: a tappable header row (icon, title, one-line state,
+/// turning chevron) and its content below when open.
+class CollapsibleGroup extends StatefulWidget {
+  final String title;
+  final String? summary;
+  final IconData icon;
+  final Color color;
+  final bool initiallyOpen;
+  final Widget child;
+  const CollapsibleGroup({
+    super.key,
+    required this.title,
+    required this.icon,
+    required this.color,
+    required this.child,
+    this.summary,
+    this.initiallyOpen = false,
+  });
+
+  @override
+  State<CollapsibleGroup> createState() => _CollapsibleGroupState();
+}
+
+class _CollapsibleGroupState extends State<CollapsibleGroup> {
+  late bool _open = widget.initiallyOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(Gap.page, Gap.s, Gap.page, Gap.s),
+        child: Pressable(
+          onTap: () {
+            haptic();
+            setState(() => _open = !_open);
+          },
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(12, 12, 14, 12),
+            decoration: BoxDecoration(color: T.card, borderRadius: BorderRadius.circular(R.group)),
+            child: Row(children: [
+              IconBadge(widget.icon, widget.color),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(widget.title, style: TS.headline),
+                  if (widget.summary != null && widget.summary!.isNotEmpty)
+                    Text(widget.summary!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TS.footnote.copyWith(color: T.label2)),
+                ]),
+              ),
+              AnimatedRotation(
+                turns: _open ? 0.25 : 0,
+                duration: const Duration(milliseconds: 200),
+                child: Icon(CupertinoIcons.chevron_right, size: 16, color: T.label3),
+              ),
+            ]),
+          ),
+        ),
+      ),
+      AnimatedSize(
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        child: _open ? widget.child : const SizedBox(width: double.infinity),
+      ),
+    ]);
+  }
+}
+
 class EmptyState extends StatelessWidget {
   final IconData icon;
   final String title;

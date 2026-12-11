@@ -64,8 +64,13 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
           title: 'Ask AI',
           slivers: [
             SliverToBoxAdapter(
-              child: Section(
-                header: 'Which AI answers',
+              child: CollapsibleGroup(
+                title: 'Which AI to use',
+                summary: ai.isReady ? ai.activeLabel : 'Not set up yet',
+                icon: CupertinoIcons.sparkles,
+                color: T.purple,
+                initiallyOpen: true,
+                child: Section(
                 footer: ai.provider == AiProvider.auto
                     ? 'Automatic uses your API key (${cloudProvider(ai.cloud).name}) when one is added, otherwise the on-device model.'
                     : ai.provider == AiProvider.local
@@ -100,13 +105,46 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
                     ),
                 ],
               ),
+              ),
             ),
-            const SliverToBoxAdapter(child: _KeysSection()),
-            const SliverToBoxAdapter(child: _ModelSection()),
             SliverToBoxAdapter(
-              child: StatefulBuilder(
+              child: CollapsibleGroup(
+                title: 'BYOK models',
+                summary: () {
+                  final n = cloudProviders.where((c) => ai.keysOf(c.id).isNotEmpty).map((c) => c.name).toList();
+                  return n.isEmpty ? 'Use your own API key (free ones too)' : 'Keys: ${n.join(', ')}';
+                }(),
+                icon: CupertinoIcons.cloud_fill,
+                color: T.tint,
+                child: const _KeysSection(),
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: CollapsibleGroup(
+                title: 'On-device models',
+                summary: ai.localState == LocalState.ready ? 'Ready · private, works offline' : 'Private, free, works offline',
+                icon: CupertinoIcons.device_phone_portrait,
+                color: T.green,
+                child: const _ModelSection(),
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: CollapsibleGroup(
+                title: 'Smart search (RAG)',
+                summary: ai.smartSearch ? 'Match by meaning: on' : 'Match by meaning: off',
+                icon: CupertinoIcons.search_circle_fill,
+                color: T.indigo,
+                child: _smartSearch(context, emb),
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: CollapsibleGroup(
+                title: 'AI assist',
+                summary: AiTools.assist ? 'Let AI fill gaps: on' : 'Let AI fill gaps: off',
+                icon: CupertinoIcons.wand_stars,
+                color: T.orange,
+                child: StatefulBuilder(
                 builder: (context, setLocal) => Section(
-                  header: 'AI assist',
                   footer: 'After an import, AI sorts merchants the app couldn\'t categorise, suggests column mapping for '
                       'statements and CSVs, and lets you add or recategorise transactions by typing in Ask AI. '
                       'With a cloud key, merchant names, column headers and the first 5 rows of a file are sent; on-device AI sends nothing.',
@@ -119,16 +157,23 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
                       onChanged: (v) {
                         AiTools.setAssist(v);
                         setLocal(() {});
+                        setState(() {});
                       },
                     ),
                   ],
                 ),
               ),
+              ),
             ),
-            SliverToBoxAdapter(
-              child: Section(
-                header: 'Smart search (RAG)',
-                dividerIndent: 60,
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _smartSearch(BuildContext context, bool emb) {
+    return Section(
+                                dividerIndent: 60,
                 footer: 'The app always finds transactions itself: dates, amounts, categories and a merchant list '
                     '("food" → Zomato, Swiggy, Uber Eats…), and adds them up exactly. Meaning search adds merchants '
                     'whose names mean the same thing ("coffee" → "Third Wave"). '
@@ -168,12 +213,7 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
                     },
                   ),
                 ],
-              ),
-            ),
-          ],
-        );
-      },
-    );
+              );
   }
 }
 
@@ -325,7 +365,6 @@ class _KeysSectionState extends State<_KeysSection> with WidgetsBindingObserver 
         final gsel = ai.selectedGeminiModel;
         return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Section(
-            header: 'Your API key (BYOK)',
             footer: '${prov.blurb} Calls go straight from this phone to ${prov.name}. Keys are kept in secure storage.',
             children: [
               Padding(
@@ -584,7 +623,6 @@ class _ModelSection extends StatelessWidget {
             ));
         }
         return Section(
-          header: 'On-device model',
           dividerIndent: 60,
           footer: [
             if (d.known) 'This phone: ${d.ramGb.toStringAsFixed(0)} GB memory · ${d.freeGb.toStringAsFixed(1)} GB free.',
