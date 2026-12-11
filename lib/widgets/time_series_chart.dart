@@ -1415,7 +1415,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         const SheetAction('Add Category', 'Add / Remove Categories', icon: CupertinoIcons.tag),
         if (ai != null) SheetAction('Auto Categorize', ai.value, icon: CupertinoIcons.sparkles),
         const SheetAction('Recurring', 'See Recurring Transactions', icon: CupertinoIcons.repeat),
-        SheetAction('Set Chart Mode', modeValue, icon: CupertinoIcons.arrow_right_arrow_left_square),
+        SheetAction(_selectedSummaryMode == "Stock" ? 'Stock Mode' : 'Transaction Mode', modeValue,
+            icon: _selectedSummaryMode == "Stock" ? CupertinoIcons.graph_square : CupertinoIcons.arrow_right_arrow_left_square),
         if (save != null) SheetAction('Save', save.value, icon: CupertinoIcons.tray_arrow_down),
         if (export != null) SheetAction('Export', export.value, icon: CupertinoIcons.square_arrow_up),
       ],
@@ -1478,6 +1479,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     final maxY = maxV <= 0 ? 1.0 : maxV * 1.18;
     final axisStyle = TS.money(TS.caption2).copyWith(fontWeight: FontWeight.w400);
     const leftW = 40.0;
+    // Stock mode: the same chart (axes, labels, tap/drag card) with a line of prices.
+    final stock = _selectedSummaryMode == "Stock";
 
     return LayoutBuilder(builder: (context, box) {
       final plotW = box.maxWidth - leftW - 12;
@@ -1487,7 +1490,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
       final chart = Padding(
         padding: const EdgeInsets.only(right: 12),
-        child: BarChart(
+        child: stock
+            ? _stockPlot(dates: dates, types: types, count: count, step: step, axisStyle: axisStyle, leftW: leftW)
+            : BarChart(
           BarChartData(
             maxY: maxY,
             minY: 0,
@@ -1625,6 +1630,126 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           ),
       ]);
     });
+  }
+
+  /// Prices as lines on the bar chart's frame: same axes, labels and spacing (x = bar
+  /// centre), gaps where there's no price, a soft fill below and a marker on the tapped point.
+  Widget _stockPlot({
+    required List<DateTime> dates,
+    required List<String> types,
+    required int count,
+    required int step,
+    required TextStyle axisStyle,
+    required double leftW,
+  }) {
+    var lo = double.infinity, hi = 0.0;
+    for (final t in types) {
+      for (final v in _displayValuesByType[t]!) {
+        if (v == 0) continue;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+    }
+    if (hi == 0) {
+      lo = 0;
+      hi = 1;
+    }
+    final pad = (hi - lo).abs() < 1e-9 ? (hi.abs() * 0.05 + 1) : (hi - lo) * 0.15;
+    final minY = (lo - pad).clamp(0.0, double.infinity);
+    final maxY = hi + pad;
+    final grid = (maxY - minY) / 4;
+    return LineChart(
+      LineChartData(
+        minX: -0.5,
+        maxX: count - 0.5,
+        minY: minY,
+        maxY: maxY,
+        clipData: const FlClipData.all(),
+        borderData: FlBorderData(show: true, border: Border(bottom: BorderSide(color: T.separator, width: 1))),
+        gridData: FlGridData(
+          show: true,
+          drawVerticalLine: false,
+          horizontalInterval: grid <= 0 ? 1 : grid,
+          getDrawingHorizontalLine: (v) => FlLine(color: T.separator.withValues(alpha: 0.6), strokeWidth: 0.5, dashArray: [4, 4]),
+        ),
+        extraLinesData: ExtraLinesData(verticalLines: [
+          if (_touchedBar >= 0 && _touchedBar < count)
+            VerticalLine(x: _touchedBar.toDouble(), color: T.label3, strokeWidth: 1, dashArray: [3, 3]),
+        ]),
+        titlesData: FlTitlesData(
+          topTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          rightTitles: AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          leftTitles: AxisTitles(
+            sideTitles: SideTitles(
+              showTitles: true,
+              reservedSize: leftW,
+              interval: grid <= 0 ? 1 : grid,
+              getTitlesWidget: (v, meta) {
+                if (v <= minY + grid * 0.01 || v >= maxY - grid * 0.01) return const SizedBox.shrink();
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Text(_formatYAxisValue(v, 1), style: axisStyle, textAlign: TextAlign.right),
+                );
+              },
+            ),
+          ),
+          bottomTitles: AxisTitles(
+            sideTitles: SideTitles(
+              showTitles: true,
+              reservedSize: 24,
+              interval: 1,
+              getTitlesWidget: (v, meta) {
+                final i = v.round();
+                if ((v - i).abs() > 0.01 || i < 0 || i >= count || i % step != 0) return const SizedBox.shrink();
+                return SideTitleWidget(
+                  meta: meta,
+                  space: 6,
+                  child: Text(_axisLabel(dates[i]),
+                      style: axisStyle.copyWith(
+                          color: i == _touchedBar ? T.label : null, fontWeight: i == _touchedBar ? FontWeight.w600 : null)),
+                );
+              },
+            ),
+          ),
+        ),
+        lineTouchData: LineTouchData(enabled: false), // the layer around the chart handles touches
+        lineBarsData: [
+          for (final t in types)
+            () {
+              final c = _getColorForType(t);
+              final vals = _displayValuesByType[t]!;
+              return LineChartBarData(
+                spots: [for (var i = 0; i < count; i++) vals[i] == 0 ? FlSpot.nullSpot : FlSpot(i.toDouble(), vals[i])],
+                isCurved: true,
+                preventCurveOverShooting: true,
+                curveSmoothness: 0.25,
+                color: c,
+                barWidth: 2.4,
+                isStrokeCapRound: true,
+                dotData: FlDotData(
+                  show: true,
+                  checkToShowDot: (spot, bar) => spot.x.round() == _touchedBar || count <= 12,
+                  getDotPainter: (spot, p, bar, i) => FlDotCirclePainter(
+                    radius: spot.x.round() == _touchedBar ? 5 : 2.5,
+                    color: spot.x.round() == _touchedBar ? c : T.card,
+                    strokeWidth: 2,
+                    strokeColor: c,
+                  ),
+                ),
+                belowBarData: BarAreaData(
+                  show: true,
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [c.withValues(alpha: 0.28), c.withValues(alpha: 0.0)],
+                  ),
+                ),
+              );
+            }(),
+        ],
+      ),
+      duration: _animate ? const Duration(milliseconds: 250) : Duration.zero,
+    );
   }
 
   /// The card for a tapped bar: the period's totals and each transaction with its time.
@@ -2112,8 +2237,9 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         return;
       }
     }
-    final c = currencyByCode(_currencyFilter);
-    _chartSymbol = _currencyFilter == null || c == null || c.symbols.isEmpty ? '' : c.symbols.first;
+    final shownCode = _currencyFilter ?? (stock && found.length == 1 ? found.first : null);
+    final c = currencyByCode(shownCode);
+    _chartSymbol = shownCode == null || c == null || c.symbols.isEmpty ? '' : c.symbols.first;
   }
 
   /// A currency cell ("INR", "inr", "₹", "Rs.") → ISO code; empty or unknown → [app].
@@ -2650,7 +2776,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                     child: _selectedChartView == 'Line' || (_selectedChartView == 'Pie' && _selectedSummaryMode == "Stock")
                         ? Padding(
                             padding: const EdgeInsets.only(top: 22, right: 4),
-                            child: _selectedSummaryMode == "Stock" ? _lineChart(yAxisMaxValue) : _barChart())
+                            child: _barChart())
                         : _selectedChartView == 'Pie'
                             ? _pieView()
                             : _listView(),

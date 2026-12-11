@@ -187,20 +187,34 @@ $facts''';
         notifyListeners();
         final small = !ai.usesCloud;
         final room = small ? (ai.contextBudget * 0.5).round().clamp(1000, 4000) : 24000;
-        final data = [
+        var data = [
           if (attachment != null) 'File "${attachment.name}":\n${attachment.asText(maxChars: room)}',
           if (links != null) links.length > room ? links.substring(0, room) : links,
         ].join('\n\n');
-        final p = await AiTools.plan(
-          text.isEmpty ? 'Make a chart from this.' : text,
-          appState: control.stateText(compact: small),
-          categories: [...allCategories.where((c) => c != 'N/A'), ...CustomCategoryStorage.load()],
-          attachment: data.isEmpty ? null : data,
-          history: [
-            for (final m in history.skip(history.length > (small ? 2 : 4) ? history.length - (small ? 2 : 4) : 0))
-              (user: m.user, text: m.text.length > 600 ? m.text.substring(0, 600) : m.text),
-          ],
-        );
+        Future<({String reply, List<Map<String, dynamic>> steps})> planNow() => AiTools.plan(
+              text.isEmpty ? 'Make a chart from this.' : text,
+              appState: control.stateText(compact: small),
+              categories: [...allCategories.where((c) => c != 'N/A'), ...CustomCategoryStorage.load()],
+              attachment: data.isEmpty ? null : data,
+              history: [
+                for (final m in history.skip(history.length > (small ? 2 : 4) ? history.length - (small ? 2 : 4) : 0))
+                  (user: m.user, text: m.text.length > 600 ? m.text.substring(0, 600) : m.text),
+              ],
+            );
+        var p = await planNow();
+        // The AI may first want to read a web page with the data (read_web): read it and plan again.
+        for (var hop = 0; hop < 2; hop++) {
+          final urls = p.steps.where((st) => st['do'] == 'read_web').map((st) => '${st['url'] ?? ''}').where((u) => u.startsWith('http')).toList();
+          if (urls.isEmpty) break;
+          answer.text = 'Reading ${Uri.tryParse(urls.first)?.host ?? 'the page'}…';
+          notifyListeners();
+          final page = await _readLinks(urls.join(' '), allowOnline);
+          if (page == null) break;
+          final cut = page.length > room ? page.substring(0, room) : page;
+          data = [if (data.isNotEmpty) data, 'Web page(s) you asked to read:\n$cut'].join('\n\n');
+          p = await planNow();
+        }
+        p = (reply: p.reply, steps: p.steps.where((st) => st['do'] != 'read_web').toList());
         if (p.steps.isNotEmpty) {
           answer
             ..action = {'action': 'plan', 'steps': p.steps}

@@ -69,6 +69,12 @@ String describeStep(Map<String, dynamic> s) {
       return 'Switch the chart to **${s['mode']}** mode';
     case 'set_currency':
       return 'Set the app currency to **${s['code']}**';
+    case 'get_prices':
+      final syms = s['symbols'] is List ? (s['symbols'] as List).join(', ') : '${s['symbol'] ?? ''}';
+      return 'Download daily prices of **$syms** from ${s['from'] ?? '?'} to ${s['to'] ?? 'today'} (Yahoo Finance) '
+          'and chart them${'${s['name'] ?? ''}'.isEmpty ? '' : ' as **${s['name']}**'}';
+    case 'read_web':
+      return 'Read ${s['url']}';
   }
   return '${s['do']}';
 }

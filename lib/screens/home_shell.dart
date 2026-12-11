@@ -16,6 +16,7 @@ import '../error_reporter.dart';
 import '../ui/tour.dart';
 import '../data/stores.dart';
 import '../import/file_reader.dart';
+import '../import/prices.dart';
 import '../ai/rag/ledger.dart';
 import '../currency_helper.dart';
 import '../globals.dart';
@@ -1307,7 +1308,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
   }
 
   /// Rows from the AI → maps ready for the chart (amounts in the app currency).
-  Future<List<Map<String, String>>> _rowsFrom(Object? rows) async {
+  Future<List<Map<String, String>>> _rowsFrom(Object? rows, {bool convert = true}) async {
     final app = appCurrencyCode();
     final out = <Map<String, String>>[];
     for (final r in (rows is List ? rows : const [])) {
@@ -1328,7 +1329,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
         '_category': '${r['category'] ?? ''}'.trim(),
       });
     }
-    if (out.any((m) => m['Currency'] != app)) {
+    if (convert && out.any((m) => m['Currency'] != app)) {
       await Converter.convertRows(out, to: app, keepSource: true);
     }
     return out;
@@ -1479,7 +1480,9 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
     switch (step['do']) {
       case 'create_chart':
         final name = '${step['name'] ?? ''}'.trim().isEmpty ? 'New Chart' : '${step['name']}'.trim();
-        final rows = await _rowsFrom(step['rows']);
+        final stockMode = '${step['mode']}'.toLowerCase() == 'stock';
+        // Prices stay in their own currency (a share price converted daily would mislead).
+        final rows = await _rowsFrom(step['rows'], convert: !stockMode);
         if (rows.isEmpty) return 'No transactions to put in "$name".';
         rows.sort((a, c) => a['datetime']!.compareTo(c['datetime']!));
         final withOrig = rows.any((r) => (r['Original Amount'] ?? '').isNotEmpty);
@@ -1502,7 +1505,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
         storage.write('selected_saved_csv', name);
         _parseCsvDataForChartBuild();
         _showChart();
-        return 'Created and opened "$name" with ${rows.length} transactions.';
+        return 'Created and opened "$name" with ${rows.length} ${stockMode ? 'prices' : 'transactions'}.';
 
       case 'add_transactions':
         final rows = await _rowsFrom(step['rows']);
@@ -1619,6 +1622,39 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
         if (rows.isEmpty && !_hasCustom) return 'Nothing to export.';
         await _exportChart(appBarTitle, rows);
         return 'Opened export for "$appBarTitle".';
+
+      case 'get_prices':
+        final syms = <String>[
+          if (step['symbols'] is List) ...(step['symbols'] as List).map((e) => '$e'.trim()).where((e) => e.isNotEmpty),
+          if (step['symbol'] != null) '${step['symbol']}'.trim(),
+        ].toSet().take(5).toList();
+        if (syms.isEmpty) return 'Which stock or coin?';
+        final now = DateTime.now();
+        final to = _date(step['to']) ?? now;
+        final from = _date(step['from']) ?? DateTime(to.year, to.month - 1, to.day);
+        final rows = <Map<String, dynamic>>[];
+        final got = <String>[];
+        final failed = <String>[];
+        for (final sym in syms) {
+          try {
+            final ps = await fetchDailyPrices(sym, from, to);
+            got.add('${ps.symbol} (${ps.points.length} days${ps.currency.isEmpty ? '' : ', ${ps.currency}'})');
+            for (final (d, v) in ps.points) {
+              rows.add({'date': d.toString(), 'type': ps.symbol, 'amount': v, 'merchant': '', 'currency': ps.currency});
+            }
+          } catch (e) {
+            failed.add('$sym: ${'$e'.replaceFirst('Exception: ', '')}');
+          }
+        }
+        if (rows.isEmpty) return "Couldn't download prices. ${failed.join('; ')}";
+        final name = '${step['name'] ?? ''}'.trim().isEmpty
+            ? '${syms.join(' vs ')} ${DateFormat('d MMM').format(from)}–${DateFormat('d MMM yyyy').format(to)}'
+            : '${step['name']}'.trim();
+        final made = await perform({'do': 'create_chart', 'name': name, 'mode': 'Stock', 'rows': rows});
+        return '$made Prices: ${got.join(', ')}.${failed.isEmpty ? '' : " Couldn't get: ${failed.join('; ')}."}';
+
+      case 'read_web':
+        return ''; // read while planning
 
       case 'set_chart_mode':
         final stock = '${step['mode']}'.toLowerCase() == 'stock';

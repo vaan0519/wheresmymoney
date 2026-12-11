@@ -339,6 +339,8 @@ Steps you can use (field values in <>):
 {"do":"open_chart","name":"<saved chart>"}   {"do":"delete_chart","name":"<saved chart>"}
 {"do":"save_chart","name":"<name>"}  saves the open chart   {"do":"export"}  shares the open chart as CSV
 {"do":"set_chart_mode","mode":"Transaction"|"Stock"}   {"do":"set_currency","code":"<ISO code>"}  the app currency
+{"do":"get_prices","symbols":["<Yahoo Finance symbol: NVDA, AAPL, SAP.DE, RELIANCE.NS, ^GSPC, BTC-USD, EURUSD=X>"],"from":"yyyy-MM-dd","to":"yyyy-MM-dd","name":"<chart name>"}  downloads real daily closing prices and opens them as a Stock chart
+{"do":"read_web","url":"<a page that has the data the user wants>"}  the app reads the page and gives you its text, then you plan again (use for public data you don't have)
 ROW = {"date":"yyyy-MM-dd HH:mm","type":"Debit" (money out)|"Credit" (money in)|"<name of the series, e.g. a stock>","amount":<positive number>,"merchant":"<who/what>","category":"<category or empty>","currency":"<ISO code or empty>"}
 MATCH = {"merchant":"<text in the merchant>","date":"yyyy-MM-dd" or "yyyy-MM","amount":<n>,"type":"Debit|Credit"} (only fields the user named)''';
 
@@ -351,6 +353,8 @@ Steps:
 {"do":"auto_categorize"} {"do":"import_file"} {"do":"import_attachment"} {"do":"import_sms"} {"do":"export"}
 {"do":"open_chart","name":".."} {"do":"save_chart","name":".."} {"do":"delete_chart","name":".."}
 {"do":"set_chart_mode","mode":"Stock"} {"do":"set_currency","code":"EUR"}
+{"do":"get_prices","symbols":["NVDA"],"from":"yyyy-MM-dd","to":"yyyy-MM-dd","name":".."} real stock/crypto prices
+{"do":"read_web","url":"https://..."} read a page, then plan again
 ROW={"date":"yyyy-MM-dd HH:mm","type":"Debit"|"Credit","amount":12.5,"merchant":"..","category":".."}
 M={"merchant":"..","date":"yyyy-MM-dd","amount":1}''';
 
@@ -433,10 +437,13 @@ M={"merchant":"..","date":"yyyy-MM-dd","amount":1}''';
     final system = 'You run the money app "Where\'s My Money" for the user. Turn their request into steps the app performs. '
         'Today is ${DateFormat('EEEE yyyy-MM-dd HH:mm').format(now)}.\n${small ? actionsHelpShort : actionsHelp}\n'
         'Categories: ${categories.join(' | ')}\n'
-        'Rules: use only the steps above; take values from the request, the attached data and APP STATE; '
-        'never invent transactions; for data in the message, a link or an attachment, put every row in the steps '
-        '(or use import_attachment for a table/statement file); if the user only asks a question about their money, '
-        'reply {"reply":"","steps":[]}; if something is unclear, ask in "reply" with no steps.\n'
+        'Rules: be helpful and do what the user asks with the steps above. The user\'s own transactions come only from '
+        'the request, attached data and APP STATE (never make up their spending). Public data is fine: prices of stocks, '
+        'funds, indexes, crypto or currencies → get_prices (pick the ticker yourself, work out dates like "last month"); '
+        'other public data → read_web with a page you know has it, or use well-known facts and say so in "reply". '
+        'For data in the message, a link or an attachment, put every row in the steps (or use import_attachment for a '
+        'table/statement file). If the user only asks a question about their own money, reply {"reply":"","steps":[]}. '
+        'Ask in "reply" (no steps) only when you really can\'t guess.\n'
         'Reply only JSON: {"reply":"<one short sentence saying what you will do>","steps":[...]}.\n\nAPP STATE:\n$appState';
     final turns = <AiTurn>[
       for (final h in history) AiTurn(h.user, h.text),
