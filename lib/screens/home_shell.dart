@@ -242,12 +242,14 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
           selectedSavedCsv = lastSaved;
           csvData = savedCsvs[lastSaved]!;
           importSource = "saved";
+          selectedSummaryMode = _modeFor(lastSaved, csvData);
           _parseCsvDataForChartBuild();
         } else if (savedCsvs.isNotEmpty) {
           String firstKey = savedCsvs.keys.first;
           selectedSavedCsv = firstKey;
           csvData = savedCsvs[firstKey]!;
           importSource = "saved";
+          selectedSummaryMode = _modeFor(selectedSavedCsv!, csvData);
           _parseCsvDataForChartBuild();
         }
       } else if (method == "custom") {
@@ -656,6 +658,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
 
     setState(() {
       savedCsvs[csvName!] = csvData;
+      _rememberMode(csvName!, selectedSummaryMode);
       selectedSavedCsv = csvName;
       importSource = "saved";
       _chartChanged();
@@ -1199,12 +1202,38 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
     return failed;
   }
 
+  /// Each saved chart keeps its mode (a price chart opened as Transaction showed bars
+  /// and "Top day" tiles instead of a line with % change).
+  String _modeFor(String name, String csv) {
+    final m = storage.read('chart_modes');
+    if (m is Map && m[name] is String) return m[name] as String;
+    // Not recorded (older charts): prices if every series looks like a ticker and none is Debit/Credit.
+    try {
+      final rows = const CsvToListConverter().convert(csv);
+      if (rows.length > 1) {
+        final ti = rows.first.map((e) => '$e'.toLowerCase()).toList().indexOf('type');
+        if (ti >= 0) {
+          final types = rows.skip(1).map((r) => ti < r.length ? '${r[ti]}'.trim() : '').where((t) => t.isNotEmpty).toSet();
+          final ticker = RegExp(r'^[A-Z0-9^][A-Z0-9.\-=^]{0,11}$');
+          if (types.isNotEmpty && types.every((t) => ticker.hasMatch(t) && !['DEBIT', 'CREDIT'].contains(t))) return "Stock";
+        }
+      }
+    } catch (_) {}
+    return "Transaction";
+  }
+
+  void _rememberMode(String name, String mode) {
+    final m = Map<String, dynamic>.from((storage.read('chart_modes') as Map?) ?? {});
+    m[name] = mode;
+    storage.write('chart_modes', m);
+  }
+
   Future<void> _handleOpenSavedChart(String name) async {
     await _withBusy(() async {
       selectedSavedCsv = name;
       csvData = savedCsvs[name]!;
       importSource = "saved";
-      selectedSummaryMode = "Transaction";
+      selectedSummaryMode = _modeFor(name, csvData);
       storage.write('last_import_method', 'saved');
       storage.write('selected_saved_csv', name);
       _parseCsvDataForChartBuild();
@@ -1499,6 +1528,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
           importSource = "saved";
           csvData = csv;
           selectedSummaryMode = '${step['mode']}'.toLowerCase() == 'stock' ? "Stock" : "Transaction";
+          _rememberMode(name, selectedSummaryMode);
         });
         storage.write('saved_csvs', savedCsvs);
         storage.write('last_import_method', 'saved');
@@ -1610,6 +1640,7 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
           savedCsvs[name] = csvData;
           selectedSavedCsv = name;
           importSource = "saved";
+          _rememberMode(name, selectedSummaryMode);
           _chartChanged();
         });
         storage.write('last_import_method', 'saved');
@@ -1793,6 +1824,10 @@ class _HomeScreenState extends State<HomeScreen> implements AppControl {
                 summaryMode: selectedSummaryMode,
                 categoriesVersion: _categoriesVersion,
                 menuActions: _chartActions,
+                onModeChanged: (mode) {
+                  selectedSummaryMode = mode; // no rebuild: the chart already switched
+                  if (importSource == "saved" && selectedSavedCsv != null) _rememberMode(selectedSavedCsv!, mode);
+                },
                 onMenuAction: _chartAction,
                 onChanged: () => setState(_rebuildLedger),
               ),

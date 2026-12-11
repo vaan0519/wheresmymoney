@@ -286,6 +286,9 @@ class TimeSeriesChart extends StatefulWidget {
   final List<SheetAction<String>> menuActions;
   final Future<void> Function(String action)? onMenuAction;
 
+  /// Called when the user switches Transaction/Stock mode (the app remembers it per chart).
+  final void Function(String mode)? onModeChanged;
+
   const TimeSeriesChart({
     super.key,
     required this.data,
@@ -295,6 +298,7 @@ class TimeSeriesChart extends StatefulWidget {
     this.categoriesVersion = 0,
     this.menuActions = const [],
     this.onMenuAction,
+    this.onModeChanged,
   });
   @override
   State<TimeSeriesChart> createState() => _TimeSeriesChartState();
@@ -1218,12 +1222,14 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         _selectedSummaryMode = "Transaction";
         _updateDisplayData();
       });
+      widget.onModeChanged?.call("Transaction");
     } else if (value == "Set Chart Mode : 'Stock'") {
       //print("Selected: $value");
       setState(() {
         _selectedSummaryMode = "Stock";
         _updateDisplayData();
       });
+      widget.onModeChanged?.call("Stock");
     } else if (value == "See Recurring Transactions") {
       final columnMap = _identifyRecurringTransactions(widget.data);
 
@@ -1409,14 +1415,16 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     final v = await showIosActionSheet<String>(
       context,
       title: widget.chartName,
-      message: _selectedSummaryMode == "Stock" ? 'Stock mode: each point is a closing price.' : 'Transaction mode: amounts are added up per period.',
+      message: _selectedSummaryMode == "Stock"
+          ? 'Now: Stock mode (line chart of prices, % change).'
+          : 'Now: Transaction mode (bar chart of money out and in).',
       actions: [
         const SheetAction('Add Transaction', 'Add / Remove Transactions', icon: CupertinoIcons.plus_circle),
         const SheetAction('Add Category', 'Add / Remove Categories', icon: CupertinoIcons.tag),
         if (ai != null) SheetAction('Auto Categorize', ai.value, icon: CupertinoIcons.sparkles),
         const SheetAction('Recurring', 'See Recurring Transactions', icon: CupertinoIcons.repeat),
-        SheetAction(_selectedSummaryMode == "Stock" ? 'Stock Mode' : 'Transaction Mode', modeValue,
-            icon: _selectedSummaryMode == "Stock" ? CupertinoIcons.graph_square : CupertinoIcons.arrow_right_arrow_left_square),
+        SheetAction(_selectedSummaryMode == "Stock" ? 'Switch to Transaction Mode' : 'Switch to Stock Mode', modeValue,
+            icon: _selectedSummaryMode == "Stock" ? CupertinoIcons.chart_bar : CupertinoIcons.graph_square),
         if (save != null) SheetAction('Save', save.value, icon: CupertinoIcons.tray_arrow_down),
         if (export != null) SheetAction('Export', export.value, icon: CupertinoIcons.square_arrow_up),
       ],
