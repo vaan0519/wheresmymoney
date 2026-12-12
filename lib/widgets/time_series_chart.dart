@@ -511,6 +511,13 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     }
   }
 
+  String _maxStamp(DateTime d) => switch (_maxType) {
+        'hourly' => DateFormat('d MMM, HH:00').format(d),
+        'daily' => DateFormat('d MMM yyyy').format(d),
+        'monthly' => DateFormat('MMM yyyy').format(d),
+        _ => DateFormat('yyyy').format(d),
+      };
+
   // For line chart view
   String _formatTooltipTimestamp(DateTime timestamp) {
     switch (_selectedPeriod) {
@@ -523,6 +530,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         return DateFormat('MMM').format(timestamp);
       case '5Y':
         return DateFormat('MMM yyyy').format(timestamp);
+      case 'MAX':
+        return _maxStamp(timestamp);
       default:
         return DateFormat('d MMM yyyy, HH:mm').format(timestamp);
     }
@@ -634,6 +643,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                 startDate.year + ((startDate.month + i * interval - 1) ~/ 12);
             int month = (startDate.month + i * interval - 1) % 12 + 1;
             return DateTime(year, month, 1);
+          case 'yearly':
+            return DateTime(startDate.year + i * interval, 1, 1);
           default:
             throw ArgumentError('Unsupported timestamp type: $type');
         }
@@ -873,7 +884,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     }
     DateTime currentDate = _dates[_currentIndex];
     AggregationParams params =
-    _getAggregationParams(_selectedPeriod, currentDate);
+    _paramsFor(currentDate);
     _lastData = newData.isEmpty ? widget.data : newData;
     _applyFilters();
     _periodStart = params.startDate;
@@ -905,6 +916,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         return DateFormat('MMM').format(timestamp);
       case '5Y':
         return DateFormat('MMM yyyy').format(timestamp);
+      case 'MAX':
+        return _maxStamp(timestamp);
       default:
         return DateFormat('dd MMM yyyy, HH:mm').format(timestamp);
     }
@@ -923,7 +936,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
             'Value': "${_chartSym()}${_selectedSummaryMode != "Stock"? _formatYAxisValue(filteredValues[i], 2): filteredValues[i]}",
             'Type': type,
           };
-          if (_selectedPeriod == '1D') {
+          if (_selectedPeriod == '1D' && _selectedSummaryMode != "Stock") {
             _displayExtrasByType[type]!.forEach((key, valueList) {
               //print("displayExtrasByType");
               //print(displayExtrasByType[type]![key]);
@@ -1054,8 +1067,54 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
     ]);
   }
 
+  /// Bucket size of the Max view ('hourly', 'daily', 'monthly' or 'yearly'), picked
+  /// from how long the data runs so the whole history fits as ~a few dozen bars.
+  String _maxType = 'monthly';
+
+  AggregationParams _paramsFor(DateTime currentDate) {
+    if (_selectedPeriod != 'MAX' || _dates.isEmpty) return _getAggregationParams(_selectedPeriod, currentDate);
+    final first = _dates.first, last = _dates.last;
+    final days = DateTime(last.year, last.month, last.day).difference(DateTime(first.year, first.month, first.day)).inDays;
+    final months = (last.year - first.year) * 12 + last.month - first.month;
+    if (days < 2) {
+      _maxType = 'hourly';
+      return AggregationParams(
+        startDate: DateTime(first.year, first.month, first.day),
+        count: (days + 1) * 24,
+        type: 'hourly',
+        keyGenerator: (d) => DateTime(d.year, d.month, d.day, d.hour),
+      );
+    }
+    if (days <= 92) {
+      _maxType = 'daily';
+      return AggregationParams(
+        startDate: DateTime(first.year, first.month, first.day),
+        count: days + 1,
+        type: 'daily',
+        keyGenerator: (d) => DateTime(d.year, d.month, d.day),
+      );
+    }
+    if (months <= 60) {
+      _maxType = 'monthly';
+      return AggregationParams(
+        startDate: DateTime(first.year, first.month, 1),
+        count: months + 1,
+        type: 'monthly',
+        keyGenerator: (d) => DateTime(d.year, d.month, 1),
+      );
+    }
+    _maxType = 'yearly';
+    return AggregationParams(
+      startDate: DateTime(first.year, 1, 1),
+      count: last.year - first.year + 1,
+      type: 'yearly',
+      keyGenerator: (d) => DateTime(d.year, 1, 1),
+    );
+  }
+
   /// End (exclusive) of the period that starts at [start].
   DateTime _periodEnd(DateTime start) => switch (_selectedPeriod) {
+        'MAX' => DateTime(9999),
         '1D' => DateTime(start.year, start.month, start.day + 1),
         '7D' => DateTime(start.year, start.month, start.day + 7),
         '1M' => DateTime(start.year, start.month + 1, 1),
@@ -1065,7 +1124,8 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   void _navigate(int step) {
     if (_dates.isEmpty) return;
-    var start = _getAggregationParams(_selectedPeriod, _dates[_currentIndex]).startDate;
+    if (_selectedPeriod == 'MAX') return; // everything is already shown
+    var start = _paramsFor(_dates[_currentIndex]).startDate;
     DateTime move(DateTime d) => switch (_selectedPeriod) {
           '1D' => DateTime(d.year, d.month, d.day + step),
           '7D' => DateTime(d.year, d.month, d.day + 7 * step),
@@ -1167,7 +1227,7 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
               content: Text("No data available for the selected day")));
         }
       });
-    } else if (_selectedPeriod == '1Y' || _selectedPeriod == '5Y') {
+    } else if (_selectedPeriod == '1Y' || _selectedPeriod == '5Y' || _selectedPeriod == 'MAX') {
       setState(() {
         _selectedPeriod = '1M';
         int targetIndex = _dates.indexWhere(
@@ -1395,6 +1455,16 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           chartTitle = includePrefix ? prefix + baseTitle : "Year $baseTitle";
         }
         break;
+      case 'MAX':
+        {
+          if (_dates.isNotEmpty) {
+            final f = DateFormat(_dates.first.year == _dates.last.year ? 'd MMM' : 'MMM yyyy');
+            chartTitle = 'All · ${f.format(_dates.first)} – ${DateFormat('d MMM yyyy').format(_dates.last)}';
+          } else {
+            chartTitle = 'All';
+          }
+        }
+        break;
       case '5Y':
         {
           final startYear = DateFormat('yyyy').format(firstVisibleDate);
@@ -1439,6 +1509,12 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
 
   /// Short x-axis label for a bucket of the shown period.
   String _axisLabel(DateTime d) => switch (_selectedPeriod) {
+        'MAX' => switch (_maxType) {
+            'hourly' => DateFormat('HH:mm').format(d),
+            'daily' => DateFormat('d MMM').format(d),
+            'monthly' => DateFormat("MMM ''yy").format(d),
+            _ => DateFormat('yyyy').format(d),
+          },
         '1D' => DateFormat('HH:mm').format(d),
         '7D' => DateFormat('EEE').format(d),
         '1M' => '${d.day}',
@@ -1449,7 +1525,13 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
   /// Every how many buckets an x label fits without touching its neighbours.
   int _labelStep(int count, double width) {
     if (count <= 0 || width <= 0) return 1;
-    final labelW = switch (_selectedPeriod) { '1D' => 40.0, '5Y' => 52.0, '1M' => 24.0, _ => 32.0 };
+    final labelW = switch (_selectedPeriod) {
+      '1D' => 40.0,
+      '5Y' => 52.0,
+      '1M' => 24.0,
+      'MAX' => _maxType == 'yearly' ? 36.0 : 52.0,
+      _ => 32.0,
+    };
     final perBar = width / count;
     var step = (labelW / perBar).ceil().clamp(1, count);
     // Round to steps people read easily.
@@ -1477,7 +1559,22 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
       return Center(child: Text('Select a tile below to see it', style: TS.subhead.copyWith(color: T.label2)));
     }
     final dates = _displayDatesByType[types.first]!;
-    final count = dates.length;
+    var count = dates.length;
+    if (_selectedSummaryMode == "Stock") {
+      // Prices: no empty stretch after the last price (e.g. the rest of today or this month);
+      // an empty stretch before the first price stays, so it's clear where the data starts.
+      var last = -1;
+      for (final t in types) {
+        final v = _displayValuesByType[t]!;
+        for (var i = v.length - 1; i > last; i--) {
+          if (v[i] != 0) {
+            last = i;
+            break;
+          }
+        }
+      }
+      if (last >= 0) count = last + 1;
+    }
     var maxV = 0.0;
     for (final t in types) {
       for (final v in _displayValuesByType[t]!) {
@@ -1722,12 +1819,13 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
         ),
         lineTouchData: LineTouchData(enabled: false), // the layer around the chart handles touches
         lineBarsData: [
-          for (final t in types)
+          for (final t in types.where((t) => _displayValuesByType[t]!.take(count).any((v) => v != 0)))
             () {
               final c = _getColorForType(t);
               final vals = _displayValuesByType[t]!;
               return LineChartBarData(
-                spots: [for (var i = 0; i < count; i++) vals[i] == 0 ? FlSpot.nullSpot : FlSpot(i.toDouble(), vals[i])],
+                // Days without a price (weekends, holidays) are skipped, so the line runs on.
+                spots: [for (var i = 0; i < count; i++) if (vals[i] != 0) FlSpot(i.toDouble(), vals[i])],
                 isCurved: true,
                 preventCurveOverShooting: true,
                 curveSmoothness: 0.25,
@@ -2566,7 +2664,12 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
           final name = type.toLowerCase() == "debit" ? "Outflow" : (type.toLowerCase() == "credit" ? "Income" : type);
 
           // What one bar is, for the small stats ("Top day", "Avg month"…).
-          final unit = switch (_selectedPeriod) { '1D' => 'hour', '1Y' || '5Y' => 'month', _ => 'day' };
+          final unit = switch (_selectedPeriod) {
+            '1D' => 'hour',
+            '1Y' || '5Y' => 'month',
+            'MAX' => switch (_maxType) { 'hourly' => 'hour', 'daily' => 'day', 'monthly' => 'month', _ => 'year' },
+            _ => 'day',
+          };
           Widget stat(String label, String value) => Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TS.caption2.copyWith(color: T.label2)),
@@ -2781,7 +2884,10 @@ class _TimeSeriesChartState extends State<TimeSeriesChart> {
                   width: double.infinity,
                   child: Segmented<String>(
                     value: _selectedPeriod,
-                    children: {for (final p in const ['1D', '7D', '1M', '1Y', '5Y']) p: Text(p)},
+                    children: {
+                      for (final p in const ['1D', '7D', '1M', '1Y', '5Y']) p: Text(p),
+                      'MAX': const Text('M'), // everything
+                    },
                     onChanged: _handlePeriodButtonPressed,
                   ),
                 ),
